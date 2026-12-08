@@ -1,21 +1,29 @@
 """Rebuild the standalone reading edition from the versioned source."""
+
 from pathlib import Path
 import re
 import markdown
 
-docs = Path(__file__).resolve().parents[1] / 'docs'
-source = docs / 'design-v0.2.md'
-content = markdown.markdown(source.read_text(), extensions=['tables', 'fenced_code'])
+docs = Path(__file__).resolve().parents[1] / "docs"
+source = docs / "design-v0.2.md"
+content = markdown.markdown(source.read_text(), extensions=["tables", "fenced_code"])
 nav = []
+
+
 def section(m):
     label = m[1]
-    key = 's' + str(len(nav))
+    key = "s" + str(len(nav))
     nav.append(f'<a href="#{key}">{label}</a>')
     return f'<h2 id="{key}">{label}</h2>'
-body = re.sub('<h2>(.*?)</h2>', section, content)
-body = body.replace('<table>', '<div class="scroll"><table>').replace('</table>', '</table></div>')
-assert len(nav) == 9 and '面试' not in body
-page = """<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">
+
+
+body = re.sub("<h2>(.*?)</h2>", section, content)
+body = body.replace("<table>", '<div class="scroll"><table>').replace(
+    "</table>", "</table></div>"
+)
+assert len(nav) == 9 and "面试" not in body
+page = (
+    """<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VisionLab · 设计与开发日志 0.2</title>
 <style>
@@ -31,7 +39,12 @@ h2{margin:64px 0 24px;padding-top:20px;border-top:2px solid var(--accent);color:
 li+li{margin-top:8px}ul,ol{padding-left:1.5em}.scroll,pre{overflow:auto}table{border-collapse:collapse;min-width:610px;width:100%;font-size:14px;line-height:1.65}th,td{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid var(--rule)}th{background:#143b41;color:white}tr:nth-child(even){background:#eef4f0}pre{padding:20px;background:#102c38;color:#daf5e8;border-radius:8px;font-size:14px}
 @media(max-width:850px){body{display:block}nav{position:static;height:auto;padding:20px}nav a{display:inline-block;font-size:13px}nav p,button{margin:8px 0}main{padding-top:15px}}
 @media print{nav{display:none}body,main{display:block;background:white;padding:0;font-size:10pt}h2,h3{break-after:avoid}tr,pre{break-inside:avoid}table{min-width:0;font-size:9pt}pre{white-space:pre-wrap}th,pre{color:#111;background:#eee}.scroll{overflow:visible}}
-</style><nav><b>VisionLab</b><p>ENGINEERING LOG / 0.2</p>""" + ''.join(nav) + """
-<button onclick="print()">打印或保存 PDF</button></nav><main>""" + body + """</main>
+</style><nav><b>VisionLab</b><p>ENGINEERING LOG / 0.2</p>"""
+    + "".join(nav)
+    + """
+<button onclick="print()">打印或保存 PDF</button></nav><main>"""
+    + body
+    + """</main>
 <script>const links=[...document.querySelectorAll('nav a')];function mark(){let h=[...document.querySelectorAll('h2')].filter(el=>el.getBoundingClientRect().top<140).pop();links.forEach(a=>a.classList.toggle('active',!!h&&a.hash==='#'+h.id))}addEventListener('scroll',mark);mark()</script></html>"""
-source.with_suffix('.html').write_text(page)
+)
+source.with_suffix(".html").write_text(page)

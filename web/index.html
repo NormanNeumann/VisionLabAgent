@@ -1,0 +1,57 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VisionLab · 实验工作台</title>
+<style>
+:root{--fg:#193239;--teal:#006e62;--line:#d3deda;--soft:#edf3ef;--orange:#a94720}
+*{box-sizing:border-box}body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#f7f8f5;color:var(--fg)}
+header{background:#123b41;color:#fff}header div,main{max-width:1230px;margin:auto;padding:18px 4%}header div,.row{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+header b{font-size:22px;letter-spacing:-.7px}header span,small,.eyebrow{font:12px/1.6 ui-monospace,monospace;letter-spacing:.06em}
+header span{color:#b8e3d7}main{padding-top:38px}h1{font-size:clamp(26px,4vw,38px);margin:0;letter-spacing:-1px}h2{font-size:19px;margin:0 0 14px}p{margin:6px 0 16px}.eyebrow,small{color:var(--teal)}
+.grid{display:grid;grid-template-columns:310px minmax(0,1fr);gap:22px;margin-top:26px}
+aside,article{padding:24px;background:white;border:1px solid var(--line);border-radius:14px;align-self:start}
+article+article{margin-top:18px}label{display:block;font-weight:600;font-size:13px;margin-bottom:17px}select,input,button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:10px;background:white;color:inherit}
+select,input{display:block;width:100%;margin-top:6px;font-weight:400}button{cursor:pointer;font-weight:600}button:hover{border-color:var(--teal)}button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--teal);color:white;border-color:var(--teal)}aside button{width:100%}
+#status{padding:15px 17px;background:var(--soft);border-left:3px solid var(--teal);margin-bottom:16px}
+.line{padding:17px 0;border-top:1px solid var(--line)}.line b{font-size:16px}.line p{margin:5px 0}summary{color:var(--teal);cursor:pointer;font-size:13px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.muted{color:#566f73;font-size:13px}#error{color:var(--orange)}.metric{display:grid;grid-template-columns:85px 1fr 86px;align-items:center;gap:12px;margin:12px 0}.track{height:12px;background:linear-gradient(90deg,#f0f4f1 49.8%,#798b89 50%,#f0f4f1 50.2%);position:relative}.track i{display:block;position:absolute;height:100%;background:var(--teal)}.metric strong{text-align:right;font:600 14px monospace}
+@media(max-width:780px){.grid{grid-template-columns:1fr}aside,article{padding:17px}main{padding-top:20px}.metric{grid-template-columns:62px 1fr 80px}}
+</style></head><body><header><div><b>◩　VisionLab</b><span>RESEARCH WORKSPACE　/　LOCAL</span></div></header>
+<main><div class="row"><div><div class="eyebrow">01　/　SEGMENTATION</div><h1>实验工作台</h1></div><button id="export" disabled>导出研究记录 ↓</button></div>
+<div class="grid"><aside><h2>研究任务</h2><form id="spec">
+<label>数据与场景<select id="mode"><option value="replay">建筑分割 · 历史回放</option><option value="fixture">类别映射 · 合成故障</option></select></label>
+<div id="controls"><label>优化目标<select id="objective"><option value="building">建筑 IoU</option><option value="miou">四类 mIoU</option></select></label>
+<label>天空 IoU 最多下降（百分点）<input id="drop" required type="number" min="0" max="100" step="0.01" value="2"></label>
+<label>判定口径<select id="criterion"><option value="mean">三个种子的配对均值</option><option value="each">每个种子均须满足</option></select></label></div>
+<label>动作额度<input id="budget" required type="number" min="1" max="50" value="3"></label>
+<button class="primary" id="create">确认并新建任务</button></form><p class="muted">本地规则策略 · 冻结编码器 · 不调用付费模型。更改左侧设置只影响新任务。</p><div id="error" role="alert"></div></aside>
+<section><article><div class="row"><h2>研究决策</h2><small id="balance">未启动</small></div>
+<div id="status" aria-live="polite">确认任务后可逐步查看预测、检查结果与下一步。</div>
+<div id="chart"></div><p id="note" class="muted">历史数据只用于回放，候选配置需要在新样本上复验。</p>
+<div class="row"><button id="step" class="primary" disabled>执行下一步</button><button id="finish" disabled>运行至停止</button></div></article>
+<article><h2>证据时间线</h2><div id="events">尚无实验记录</div></article></section></div></main>
+<script>
+const $=id=>document.getElementById(id),token='__TOKEN__',names={compare:'配对指标复算',factorial:'复用已有双因素对照',verify:'独立进程复算',inspect:'检查混淆矩阵',repair:'修正类别映射',reverse:'反向复现故障'};
+let current,busy=false;
+function el(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
+function render(v){
+ current=v;const s=v.skill;$('balance').textContent='剩余 '+s.remaining+' / '+s.limits.max_actions+' 次';
+ $('status').textContent=v.decision+(v.options.length?' · '+names[v.options[0]]:'');
+ $('note').textContent=s.limits.mode==='replay'?'历史回放 · '+s.limits.objective+' ↑ · 天空限降 '+s.limits.max_drop_pp+' pp · '+(s.limits.criterion==='each'?'逐种子':'均值')+'。新样本尚未验收。':'合成真值样例，结论仅适用于本次注入故障。';
+ $('events').replaceChildren();$('chart').replaceChildren();
+ for(const r of v.timeline){
+ const b=el('div','','line');b.append(el('b','0'+r.ordinal+'　'+names[r.action]),el('p',r.hypothesis),el('p','事前预测 · '+r.prediction,'muted'),el('p',r.reflection));const d=el('details','');d.append(el('summary','查看原始证据'),el('pre',JSON.stringify(r.result,null,2)));b.append(d);$('events').append(b);
+ if(r.action==='compare'){for(const [k,name] of [['building','建筑'],['miou','mIoU'],['sky','天空']]){
+ const x=r.result.metrics[k].delta*100,line=el('div','','metric'),bar=el('div','','track'),fill=el('i','');fill.style.width=Math.min(50,Math.abs(x))+'%';fill.style[x<0?'right':'left']='50%';if(x<0)fill.style.background='#bc5528';bar.append(fill);line.append(el('span',name),bar,el('strong',(x>=0?'+':'')+x.toFixed(2)+' pp'));$('chart').append(line)}}
+ }
+ if(!v.timeline.length)$('events').textContent='已冻结任务，等待执行。';
+ $('export').disabled=false;buttons();
+}
+function buttons(){for(const id of ['step','finish'])$(id).disabled=busy||!current?.options.length;$('create').disabled=busy}
+async function api(path,data){const r=await fetch('/api/tasks'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-VisionLab':token},body:data?JSON.stringify(data):undefined});if(!r.ok)throw Error('请求失败 '+r.status);return r.json()}
+async function act(fn){if(busy)return;busy=true;buttons();$('error').textContent='';try{await fn()}catch(e){$('error').textContent=e.message}finally{busy=false;buttons()}}
+$('mode').onchange=()=>{$('controls').hidden=$('mode').value==='fixture'};
+$('spec').onsubmit=e=>{e.preventDefault();act(async()=>{const mode=$('mode').value;
+ render(await api('',{mode,objective:$('objective').value,request:mode==='replay'?'复核 8/8 是否满足限降条件':'诊断合成映射错误',criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)}));location.hash=current.skill.task})};
+for(const id of ['step','finish'])$(id).onclick=()=>act(async()=>{do{render(await api('/'+current.skill.task+'/advance',{}))}while(id==='finish'&&current.options.length)});
+$('export').onclick=()=>{const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));a.download='research-'+current.skill.task+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+function resume(){if(/^#[a-f0-9]{32}$/.test(location.hash))act(async()=>render(await api('/'+location.hash.slice(1))))}resume();addEventListener('hashchange',resume);
+</script></body></html>
