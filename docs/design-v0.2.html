@@ -106,7 +106,7 @@ li+li{margin-top:8px}ul,ol{padding-left:1.5em}.scroll,pre{overflow:auto}table{bo
 </table></div>
 <p><strong>选择依据</strong>　目标是以最低的每份合格任务书成本保留全部硬约束。C 多了一次确定性转换，减少重复提示、澄清与无效实验。它是预期综合最优的首选，尚无实测排名。若输入全来自固定表单，直接走 A 的快路径。</p>
 <h3>Skill 的三层作用域</h3>
-<p>全局 Skill 规定证据、授权与科研规范，领域 Skill 提供分割计分、误差分析和对照方法，临时 Skill 描述本任务的目标、预算和允许动作。<strong>Skill 负责让模型理解约束，Harness 负责强制执行约束。</strong> 临时 Skill 从已确认任务生成，委派时以相同摘要标记。硬约束冲突时暂停，低层指令不能覆盖上层规则。每一次执行均以服务端最新状态为准。</p>
+<p>全局 Skill 规定证据、授权与科研规范，领域 Skill 提供分割计分、误差分析和对照方法，临时 Skill（Task-specific Skill）描述本任务的目标、预算和允许动作。<strong>Skill 负责让模型理解约束，Harness 负责强制执行约束。</strong> 临时 Skill 从已确认任务生成，委派时以相同摘要标记。硬约束冲突时暂停，低层指令不能覆盖上层规则。每一次执行均以服务端最新状态为准。</p>
 <h3>任务生成流程</h3>
 <ol>
 <li>保存用户原话与原文位置。按可替换的 CRISP 提示模板提取背景、角色、输入、约束、目标及预期输出。这里采用项目字段，未要求特定字母释义。</li>
@@ -361,6 +361,8 @@ li+li{margin-top:8px}ul,ol{padding-left:1.5em}.scroll,pre{overflow:auto}table{bo
 </table></div>
 <p>每份合格实现的可变成本 =（模型调用总费用 + 人工费用 + 选计的 GPU 增量费用）÷ 合格实现数。固定租金单列，若要计算全成本，仅在项目汇总时加入一次。关闭计费不撤销 GPU 时长、额度及并发限制。未知价格不记作免费。</p>
 <h2 id="s5">06　M4 · 记忆读取、写入和失效</h2>
+<h3>记忆类型和实现边界</h3>
+<p>工作记忆（Working Memory）处理当前动作，会话记忆（Session Memory）支持恢复。情景记忆（Episodic Memory）保存研究历程和失败，语义记忆（Semantic Memory）保存有适用条件的结论及外部知识。程序记忆（Procedural Memory）由版本化 Skill、工具和实验方法组成。记忆类型描述用途，短期与长期描述保留策略，同一项证据可以按引用进入多个层次。</p>
 <h3>存储与生命周期</h3>
 <div class="scroll"><table>
 <thead>
@@ -492,6 +494,7 @@ li+li{margin-top:8px}ul,ol{padding-left:1.5em}.scroll,pre{overflow:auto}table{bo
 </ul>
 <h2 id="s7">08　M6 · 工作台与实施顺序</h2>
 <p><strong>运行结构</strong>　Python 模块化单体，FastAPI 提供任务和运行接口，状态机写入 MySQL，独立 Worker 执行受限工具，SSE 推送状态。现有图表继续工作，React、TypeScript 与 ECharts 逐步承接任务书、预算、假设、决策时间线、逐图错误对照、模型映射、成本和报告。首版不依赖微服务、向量库、MCP 或任意代码生成。</p>
+<p><strong>工作台视图</strong>　项目总览展示任务、进度与预算。实验页支持训练曲线、逐类指标和配置筛选。视觉复核页并排显示原图、预测与误差区域。假设和活动时间线保留事前预测、反例及工具调用。成本页分列账单、设备占用和人工投入，报告页从结论跳转到证据。先完成本机闭环，后续通过 Colab 导入、容器化执行与可选 MCP 扩展外部工具。</p>
 <p><strong>核心操作</strong>　创建任务 → 确认任务版本 → 查看可用检查和预估成本 → 启动或暂停 → 审查消融建议 → 冻结候选 → 查看复验结论。界面始终显示“观察事实、待验证假设、下一步、为什么停止”。研究者能从结论跳回原始记录。</p>
 <div class="scroll"><table>
 <thead>
