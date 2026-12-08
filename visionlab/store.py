@@ -10,11 +10,40 @@ from sqlalchemy import (
     String,
     Integer,
     JSON,
+    TypeDecorator,
     select,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 meta = MetaData()
+
+
+class EvidenceJSON(TypeDecorator):
+    """Preserve source float precision across MySQL binary JSON round trips."""
+
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "mysql":
+            from sqlalchemy.dialects.mysql import LONGTEXT
+
+            return dialect.type_descriptor(LONGTEXT(charset="utf8mb4"))
+        return dialect.type_descriptor(JSON())
+
+    def process_bind_param(self, value, dialect):
+        if dialect.name == "mysql":
+            return json.dumps(
+                value, ensure_ascii=False, allow_nan=False, sort_keys=True
+            )
+        return value
+
+    def process_result_value(self, value, dialect):
+        return (
+            json.loads(value)
+            if dialect.name == "mysql" and value is not None
+            else value
+        )
 
 
 def table(name, *cols):
@@ -23,7 +52,7 @@ def table(name, *cols):
         meta,
         Column("id", String(64), primary_key=True),
         *cols,
-        Column("payload", JSON, nullable=False),
+        Column("payload", EvidenceJSON(), nullable=False),
     )
 
 

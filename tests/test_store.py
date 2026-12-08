@@ -29,3 +29,14 @@ def test_capture(tmp_path, monkeypatch):
     e = connect("sqlite://")
     assert import_monitor(e, file, "colab") == 1
     assert import_monitor(e, file, "colab") == 0
+
+
+def test_mysql_precision():
+    from sqlalchemy.dialects import mysql
+    from visionlab.store import EvidenceJSON
+
+    value = {"mean_l1": 0.23636120557785034, "role": "多图"}
+    codec = EvidenceJSON()
+    dialect = mysql.dialect()
+    serialized = codec.process_bind_param(value, dialect)
+    assert codec.process_result_value(serialized, dialect) == value
