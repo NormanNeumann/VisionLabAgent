@@ -1,0 +1,132 @@
+"""Evidence-driven state transitions. A planner may choose among eligible actions only."""
+
+from sqlalchemy import select
+from .store import runs
+from .policy import skill
+from .harness import execute
+
+CHECKS = {
+    "compare": ("历史确认集的关键类可能退步", "如果任一指定判据超限，保留原配置"),
+    "factorial": (
+        "两个聚类改动可能产生稳定正协同",
+        "若配对交互项跨种子变号，无法声称稳定正协同",
+    ),
+    "verify": ("存储或汇总口径可能影响结果", "若独立复算不一致，停止交付并调查"),
+    "inspect": ("类别映射可能互换", "若完全错位，混淆计数集中在副对角线"),
+    "repair": ("恢复恒等映射可能消除错误", "修正后准确率应恢复到 100%"),
+    "reverse": ("错误来自映射变更", "恢复错误映射后应再次复现原始错误"),
+}
+
+
+def reflect(action, out):
+    if action == "compare":
+        diff = out["metrics"]["sky"]["delta"]
+        return f"天空 IoU 变化 {diff*100:+.2f} pp。聚合值无法证明退步原因。"
+    if action == "factorial":
+        m = out["metrics"]["miou"]
+        return f"选型集交互项 {100*m['interaction']:+.2f} pp。" + (
+            "跨种子变号，未证实稳定协同。" if m["sign_change"] else "需要更多独立样本。"
+        )
+    if action == "verify":
+        return (
+            "独立进程复算与存储结果一致。"
+            if out["consistent"]
+            else "复算冲突，停止交付。"
+        )
+    return f"合成样例准确率 {out['accuracy']:.0%}，映射 {out['mapping']}。"
+
+
+def snapshot(engine, task):
+    with engine.connect() as db:
+        s = skill(db, task)
+        records = sorted(
+            db.scalars(
+                select(runs.c.payload).where(
+                    runs.c.task == task, runs.c.version == s["version"]
+                )
+            ),
+            key=lambda x: x["ordinal"],
+        )
+    timeline = []
+    for rec in records:
+        a = rec["action"]
+        timeline.append(
+            dict(
+                **rec,
+                hypothesis=CHECKS[a][0],
+                prediction=CHECKS[a][1],
+                reflection=reflect(a, rec["result"]),
+            )
+        )
+    done = {r["action"]: r["result"] for r in timeline}
+    spec = s["limits"]
+    state = "running"
+    decision = "继续检查"
+    options = []
+    if spec["mode"] == "fixture":
+        if "inspect" not in done:
+            options = ["inspect"]
+        elif done["inspect"]["accuracy"] != 0:
+            state, decision = "paused", "不符合已知映射故障，停止自动修正"
+        elif "repair" not in done:
+            options = ["repair"]
+        elif done["repair"]["accuracy"] != 1:
+            state, decision = "paused", "修复无效，保留反例"
+        elif "reverse" not in done:
+            options = ["reverse"]
+        elif done["reverse"]["confusion"] == done["inspect"]["confusion"]:
+            state, decision = (
+                "confirmed",
+                "合成样例已通过修复与反向复现，确认类别映射错位",
+            )
+        else:
+            state, decision = "paused", "故障未复现"
+    else:
+        if "compare" not in done:
+            options = ["compare"]
+            if "factorial" not in done and s["remaining"] >= 3:
+                options.append("factorial")
+        elif "verify" not in done:
+            options = ["verify"]
+            if "factorial" not in done and s["remaining"] >= 2:
+                options.insert(0, "factorial")
+        elif not done["verify"]["consistent"]:
+            state, decision = "paused", "历史指标复算冲突"
+        else:
+            m = done["compare"]["metrics"]
+            sky = (
+                m["sky"]["delta"]
+                if spec["criterion"] == "mean"
+                else min(m["sky"]["by_seed"])
+            )
+            passed = (
+                sky * 100 >= -spec["max_drop_pp"] and m[spec["objective"]]["delta"] > 0
+            )
+            state = "candidate" if passed else "hold"
+            decision = (
+                "历史数据满足筛选条件，等待新样本复验"
+                if passed
+                else "暂缓替换 4/4 基线，需核对样本构成、计分与映射"
+            )
+    if options and s["remaining"] == 0:
+        state, decision, options = "paused", "实验额度已用尽", []
+    return dict(
+        skill=s,
+        timeline=timeline,
+        state=state,
+        decision=decision,
+        options=options,
+        next_checks={a: CHECKS[a] for a in options},
+    )
+
+
+def run(engine, task, steps=50, planner=None):
+    for _ in range(steps):
+        view = snapshot(engine, task)
+        if not view["options"]:
+            return view
+        choice = planner(view) if planner else view["options"][0]
+        if choice not in view["options"]:
+            raise PermissionError("ineligible action")
+        execute(engine, task, view["skill"]["version"], choice)
+    return snapshot(engine, task)
