@@ -41,7 +41,7 @@ Monitor 导入源名称标识独立运行环境，同名同键不同值会拒绝
 
 ## 可选在线模型
 
-复制 routes.example.json 为 routes.local.json，在可信本地文件中配置实际完整 HTTPS 端点、协议、实际 API 型号和凭据环境变量名。示例中 example.invalid 是占位符。无 API Key 也能执行前文全部离线操作。以下命令会向你配置的提供方发送输入，可能计费。仅用于允许外发的任务，先核对地址和预算。
+复制 routes.example.json 为 routes.local.json，在可信本地文件中配置实际完整 HTTPS 端点、协议、实际 API 型号和凭据环境变量名。基础测试预设使用同一供应商的两种模型。clarify、research、write 映射到 Sol，review、strict、verify 映射到 Astra。首次在线测试前按账户可用型号核对配置。无 API Key 也能执行前文全部离线操作。以下命令会向你配置的提供方发送输入，可能计费。仅用于允许外发的任务，先核对地址和预算。
 
 ```sh
 python -m visionlab draft '希望建筑更准，天空别降太多' --online-routes routes.local.json

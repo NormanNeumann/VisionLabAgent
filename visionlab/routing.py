@@ -10,12 +10,12 @@ from .policy import Strict, Spec
 from .store import calls, proposals, digest
 
 PRESET = {
-    "clarify": "DeepSeek V4.1 Flash",
+    "clarify": "GPT-6.2 Sol",
     "review": "GPT-6.2 Astra",
     "research": "GPT-6.2 Sol",
     "strict": "GPT-6.2 Astra",
     "verify": "GPT-6.2 Astra",
-    "write": "Gemini 4 Neon",
+    "write": "GPT-6.2 Sol",
 }
 CRISP = {
     "background": "分割实验回放",
