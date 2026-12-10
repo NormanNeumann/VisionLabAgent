@@ -1,0 +1,35 @@
+name: Frozen vision evidence
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NormanNeumann/single-image-segmentation-showcase
+          ref: 44b976c68dbad504c02f9370a6618092a13ca75d
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install 'transformers>=4.45,<5' opencv-python-headless scipy scikit-learn matplotlib
+      - name: Fetch archive and verify identity
+        run: |
+          curl -fL --retry 1 --max-time 150 -o "$RUNNER_TEMP/ade.zip" https://data.csail.mit.edu/places/ADEchallenge/ADEChallengeData2016.zip || curl -fL --retry 1 --max-time 400 -o "$RUNNER_TEMP/ade.zip" https://huggingface.co/datasets/Gofinge/ADEChallengeData2016/resolve/main/ADEChallengeData2016.zip
+          echo "219e1696abb36c8ba3a3afe7fb2f4b4606a897c7  $RUNNER_TEMP/ade.zip" | sha1sum -c
+      - run: PYTHONPATH=.:upstream python scripts/pixel_probe.py "$RUNNER_TEMP/ade.zip" pixels.json --segformer
+      - if: always()
+        run: python scripts/pet_probe.py > pets.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence
+          path: |
+            pixels.json
+            pets.json
