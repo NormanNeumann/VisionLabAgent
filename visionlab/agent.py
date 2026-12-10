@@ -2,6 +2,7 @@
 
 from sqlalchemy import select
 from .store import runs
+from .actlog import act_attempt
 from .policy import skill
 from .harness import execute
 
@@ -158,5 +159,6 @@ def run(engine, task, steps=50, planner=None):
                 prediction=prediction,
                 model="offline-policy",
             )
-        execute(engine, task, view["skill"]["version"], choice, plan=plan)
+        with act_attempt(engine, task, view, plan):
+            execute(engine, task, view["skill"]["version"], choice, plan=plan)
     return snapshot(engine, task)

@@ -74,6 +74,12 @@ proposals = table(
     Column("task", String(64), index=True),
     Column("change_key", String(64), index=True),
 )
+act_events = Table(
+    "act_events",
+    meta,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("payload", EvidenceJSON(), nullable=False),
+)
 calls = table("model_calls", Column("task", String(64), index=True))
 
 
