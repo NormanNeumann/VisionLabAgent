@@ -62,6 +62,7 @@ tasks = table(
     Column("version", Integer, nullable=False),
     Column("remaining", Integer, nullable=False),
 )
+datasets = table("paired_datasets")
 versions = table("spec_versions", Column("task", String(64), index=True))
 runs = table(
     "runs",

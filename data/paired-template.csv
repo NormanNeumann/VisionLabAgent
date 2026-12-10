@@ -1,0 +1,5 @@
+seed,config,building,sky,window,stairs
+7,baseline,0.60,0.80,0.50,0.38
+7,candidate,0.68,0.77,0.51,0.40
+9,baseline,0.59,0.79,0.52,0.39
+9,candidate,0.67,0.80,0.54,0.41

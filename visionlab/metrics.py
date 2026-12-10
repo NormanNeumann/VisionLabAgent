@@ -5,16 +5,16 @@ SEEDS = (0, 1, 42)
 CELLS = ((4, 4), (8, 4), (4, 8), (8, 8))
 
 
-def pair(rows):
+def pair(rows, seeds=SEEDS, candidate="selected", metrics=METRICS):
     keys = [(r["seed"], r["config"]) for r in rows]
     if len(set(keys)) != len(keys) or set(keys) != {
-        (s, c) for s in SEEDS for c in ("baseline", "selected")
+        (s, c) for s in seeds for c in ("baseline", candidate)
     }:
         raise ValueError("Missing or duplicate paired seed")
     lookup = dict(zip(keys, rows))
     out = {}
-    for k in METRICS:
-        a, b = [[lookup[s, c][k] for s in SEEDS] for c in ("baseline", "selected")]
+    for k in metrics:
+        a, b = [[lookup[s, c][k] for s in seeds] for c in ("baseline", candidate)]
         delta = [y - x for x, y in zip(a, b)]
         out[k] = dict(
             baseline=mean(a), candidate=mean(b), delta=mean(delta), by_seed=delta

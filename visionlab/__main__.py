@@ -1,16 +1,20 @@
 """Offline workflow. All commands default to an embedded database."""
 
-import argparse, json
+import argparse, csv, json
 from pathlib import Path
 from .routing import resolve, planner, sources, draft
 from .store import connect, import_history, import_monitor
 from .policy import Spec, confirm
+from .report import report
+from .datasets import MAX_BYTES
 from .agent import run, snapshot
 
 
 def main():
     p = argparse.ArgumentParser(prog="python -m visionlab")
     sub = p.add_subparsers(dest="cmd", required=True)
+    serve = sub.add_parser("serve", help="启动本地研究工作台")
+    serve.add_argument("--port", type=int, default=8765)
     sub.add_parser("import")
     m = sub.add_parser("monitor")
     m.add_argument("path")
@@ -29,10 +33,12 @@ def main():
     c.add_argument(
         "--mode", choices=["replay", "fixture", "diagnosis"], default="replay"
     )
+    c.add_argument("--csv", type=Path, help="导入用户配对结果，自动使用 paired 模式")
     c.add_argument("--expected", type=int, default=0)
     step = sub.add_parser("run")
     step.add_argument("task")
     step.add_argument("--steps", type=int, default=50)
+    sub.add_parser("report").add_argument("task")
     sub.add_parser("show").add_argument("task")
     sub.add_parser("sources").add_argument("task")
     step.add_argument(
@@ -43,6 +49,13 @@ def main():
     d.add_argument("text")
     d.add_argument("--online-routes", required=True)
     args = p.parse_args()
+    if args.cmd == "serve":
+        import uvicorn
+
+        uvicorn.run(
+            "visionlab.api:create_app", factory=True, host="127.0.0.1", port=args.port
+        )
+        return
     engine = connect()
     if args.cmd == "draft":
         config = json.loads(Path(args.online_routes).read_text())
@@ -53,15 +66,37 @@ def main():
         result = {"added": import_history(engine)}
     elif args.cmd == "monitor":
         result = {"added": import_monitor(engine, args.path, args.source)}
+    elif args.cmd == "report":
+        print(report(snapshot(engine, args.task)), end="")
+        return
     elif args.cmd == "confirm":
+        source = None
+        if args.csv:
+            if args.mode != "replay":
+                p.error("--csv 独立于内置场景")
+            try:
+                with args.csv.open("rb") as file:
+                    raw = file.read(MAX_BYTES + 1)
+                if len(raw) > MAX_BYTES:
+                    p.error("CSV 最大为 512 KiB")
+                source = raw.decode("utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                p.error(f"无法读取 UTF-8 CSV：{exc}")
         spec = Spec(
             request=args.request,
             max_drop_pp=args.drop,
             max_actions=args.actions,
             criterion=args.criterion,
-            mode=args.mode,
+            mode="paired" if source is not None else args.mode,
         )
-        result = {"version": confirm(engine, args.task, spec, args.expected)}
+        try:
+            result = {
+                "version": confirm(
+                    engine, args.task, spec, args.expected, source_csv=source
+                )
+            }
+        except (ValueError, csv.Error) as exc:
+            p.error(str(exc))
     elif args.cmd == "run":
         choose = None
         if args.online_routes:

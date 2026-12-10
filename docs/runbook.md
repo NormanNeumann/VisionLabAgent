@@ -23,7 +23,19 @@ python -m visionlab run sky-demo
 python -m uvicorn visionlab.api:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
-打开 http://127.0.0.1:8765/ ，确认任务后逐步运行或运行至停止。保留带任务 ID 的页面地址可恢复，结果可导出 JSON。服务只用于本机单用户，勿公开部署。事件接口以 SSE 回放已有动作。独立 HTML 设计稿在 docs/design-v0.2.html，直接用浏览器打开即可。改动 Markdown 后执行 `python scripts/render.py`。
+打开 http://127.0.0.1:8765/ ，从保存的任务列表恢复，或确认新任务后逐步运行。支持带任务 ID 的链接，结果可导出文本报告和 JSON。服务只用于本机单用户，勿公开部署。事件接口以 SSE 回放已有动作。独立 HTML 设计稿在 docs/design-v0.2.html，直接用浏览器打开即可。改动 Markdown 后执行 `python scripts/render.py`。
+
+## 导入研究者自己的结果
+
+工作台可直接读取不超过 512 KiB 的 UTF-8 CSV。使用实际种子，每个种子须有 baseline 和 candidate 两行，包含 building、sky、window、stairs 四列 IoU，单位为 0–1。工作台从四类重算 mIoU。指标前提为同一分区、类定义和计分方式，研究者应在任务原文中记下实验与数据版本。可在命令行完成同一流程。
+
+```sh
+python -m visionlab confirm my-study --request '复核候选配置' --csv data/paired-template.csv --drop 2 --criterion each --actions 2
+python -m visionlab run my-study
+python -m visionlab report my-study
+```
+
+导入时一次性保存任务、版本和原始 CSV，以 SHA-256 绑定输入。首步计算配对差值，第二步从原始 CSV 独立复算。已有任务修订时用 `--expected` 指定当前版本并再次提供该版本的输入。浏览器可下载当前任务版本的原始 CSV。动作配额耗尽会产生暂停记录。
 
 ## 数据接入和回归
 

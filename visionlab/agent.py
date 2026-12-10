@@ -1,9 +1,10 @@
 """Evidence-driven state transitions. A planner may choose among eligible actions only."""
 
+from decimal import Decimal
 from sqlalchemy import select
 from .store import runs
 from .policy import skill
-from .harness import execute
+from .harness import execute, StaleTask
 
 CHECKS = {
     "screen": ("总体上涨可能掩盖单图退步", "在完整配对的图像中检索所有种子退步的样本"),
@@ -11,7 +12,7 @@ CHECKS = {
         "天空误分建筑增加，或其他在场类别退步",
         "若天空误分是跨种子现象，三个种子天空→建筑计数应均上升；逐类 IoU 可检验其他类别解释",
     ),
-    "compare": ("历史确认集的关键类可能退步", "如果任一指定判据超限，保留原配置"),
+    "compare": ("配对评测的关键类可能退步", "如果任一指定判据超限，保留原配置"),
     "factorial": (
         "两个聚类改动可能产生稳定正协同",
         "若配对交互项跨种子变号，无法声称稳定正协同",
@@ -101,16 +102,17 @@ def snapshot(engine, task):
         else:
             state, decision = "paused", "故障未复现"
     else:
+        imported = spec["mode"] == "paired"
         if "compare" not in done:
             options = ["compare"]
-            if "factorial" not in done and s["remaining"] >= 3:
+            if not imported and "factorial" not in done and s["remaining"] >= 3:
                 options.append("factorial")
         elif "verify" not in done:
             options = ["verify"]
-            if "factorial" not in done and s["remaining"] >= 2:
+            if not imported and "factorial" not in done and s["remaining"] >= 2:
                 options.insert(0, "factorial")
         elif not done["verify"]["consistent"]:
-            state, decision = "paused", "历史指标复算冲突"
+            state, decision = "paused", "两次指标复算冲突"
         else:
             m = done["compare"]["metrics"]
             sky = (
@@ -118,15 +120,48 @@ def snapshot(engine, task):
                 if spec["criterion"] == "mean"
                 else min(m["sky"]["by_seed"])
             )
-            passed = (
-                sky * 100 >= -spec["max_drop_pp"] and m[spec["objective"]]["delta"] > 0
-            )
-            state = "candidate" if passed else "hold"
-            decision = (
-                "历史数据满足筛选条件，等待新样本复验"
-                if passed
-                else "暂缓替换 4/4 基线，需核对样本构成、计分与映射"
-            )
+            if imported:
+                verified = done["verify"]
+                sky = (
+                    verified["delta"]["sky"]
+                    if spec["criterion"] == "mean"
+                    else min(verified["paired"]["sky"])
+                )
+                guard_passed = Decimal(str(sky)) * 100 >= -Decimal(
+                    str(spec["max_drop_pp"])
+                )
+                gain = verified["delta"][spec["objective"]]
+                reasons = []
+                if not guard_passed:
+                    if spec["criterion"] == "each":
+                        seed = done["compare"]["seeds"][
+                            verified["paired"]["sky"].index(sky)
+                        ]
+                        scope = f"种子 {seed} "
+                    else:
+                        scope = "配对均值"
+                    reasons.append(
+                        f"{scope}的天空 IoU 下降 {abs(sky)*100:.2f} 个百分点，超过限降 {spec['max_drop_pp']:g} 个百分点"
+                    )
+                if gain <= 0:
+                    reasons.append("目标指标均值未提升")
+                decision = (
+                    "暂缓替换基线，" + "，".join(reasons)
+                    if reasons
+                    else "导入结果满足筛选条件，等待独立新样本复验"
+                )
+                state = "hold" if reasons else "candidate"
+            else:
+                passed = (
+                    sky * 100 >= -spec["max_drop_pp"]
+                    and m[spec["objective"]]["delta"] > 0
+                )
+                state = "candidate" if passed else "hold"
+                decision = (
+                    "历史数据满足筛选条件，等待新样本复验"
+                    if passed
+                    else "暂缓替换 4/4 基线，需核对样本构成、计分与映射"
+                )
     if options and s["remaining"] == 0:
         state, decision, options = "paused", "实验额度已用尽", []
     return dict(
@@ -139,9 +174,14 @@ def snapshot(engine, task):
     )
 
 
-def run(engine, task, steps=50, planner=None):
+def run(engine, task, steps=50, planner=None, *, checkpoint=None):
     for _ in range(steps):
         view = snapshot(engine, task)
+        if checkpoint is not None and checkpoint != (
+            view["skill"]["version"],
+            len(view["timeline"]),
+        ):
+            raise StaleTask("任务进度或版本已更新，请重新打开任务")
         if not view["options"]:
             return view
         choice = planner(view) if planner else view["options"][0]
@@ -158,5 +198,13 @@ def run(engine, task, steps=50, planner=None):
                 prediction=prediction,
                 model="offline-policy",
             )
-        execute(engine, task, view["skill"]["version"], choice, plan=plan)
+        execute(
+            engine,
+            task,
+            view["skill"]["version"],
+            choice,
+            plan=plan,
+            expected_completed=checkpoint[1] if checkpoint else None,
+        )
+        checkpoint = None
     return snapshot(engine, task)

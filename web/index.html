@@ -1,57 +1,228 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VisionLab · 实验工作台</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VisionLab · 研究工作台</title>
 <style>
-:root{--fg:#193239;--teal:#006e62;--line:#d3deda;--soft:#edf3ef;--orange:#a94720}
-*{box-sizing:border-box}body{margin:0;font:15px/1.65 system-ui,sans-serif;background:#f7f8f5;color:var(--fg)}
-header{background:#123b41;color:#fff}header div,main{max-width:1230px;margin:auto;padding:18px 4%}header div,.row{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
-header b{font-size:22px;letter-spacing:-.7px}header span,small,.eyebrow{font:12px/1.6 ui-monospace,monospace;letter-spacing:.06em}
-header span{color:#b8e3d7}main{padding-top:38px}h1{font-size:clamp(26px,4vw,38px);margin:0;letter-spacing:-1px}h2{font-size:19px;margin:0 0 14px}p{margin:6px 0 16px}.eyebrow,small{color:var(--teal)}
-.grid{display:grid;grid-template-columns:310px minmax(0,1fr);gap:22px;margin-top:26px}
-aside,article{padding:24px;background:white;border:1px solid var(--line);border-radius:14px;align-self:start}
-article+article{margin-top:18px}label{display:block;font-weight:600;font-size:13px;margin-bottom:17px}select,input,button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:10px;background:white;color:inherit}
-select,input{display:block;width:100%;margin-top:6px;font-weight:400}button{cursor:pointer;font-weight:600}button:hover{border-color:var(--teal)}button:disabled{opacity:.45;cursor:default}
-.primary{background:var(--teal);color:white;border-color:var(--teal)}aside button{width:100%}
-#status{padding:15px 17px;background:var(--soft);border-left:3px solid var(--teal);margin-bottom:16px}
-.line{padding:17px 0;border-top:1px solid var(--line)}.line b{font-size:16px}.line p{margin:5px 0}summary{color:var(--teal);cursor:pointer;font-size:13px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
-.muted{color:#566f73;font-size:13px}#error{color:var(--orange)}.metric{display:grid;grid-template-columns:85px 1fr 86px;align-items:center;gap:12px;margin:12px 0}.track{height:12px;background:linear-gradient(90deg,#f0f4f1 49.8%,#798b89 50%,#f0f4f1 50.2%);position:relative}.track i{display:block;position:absolute;height:100%;background:var(--teal)}.metric strong{text-align:right;font:600 14px monospace}
-@media(max-width:780px){.grid{grid-template-columns:1fr}aside,article{padding:17px}main{padding-top:20px}.metric{grid-template-columns:62px 1fr 80px}}
-</style></head><body><header><div><b>◩　VisionLab</b><span>RESEARCH WORKSPACE　/　LOCAL</span></div></header>
-<main><div class="row"><div><div class="eyebrow">01　/　SEGMENTATION</div><h1>实验工作台</h1></div><button id="export" disabled>导出研究记录 ↓</button></div>
-<div class="grid"><aside><h2>研究任务</h2><form id="spec">
-<label>数据与场景<select id="mode"><option value="replay">建筑分割 · 历史回放</option><option value="diagnosis">街景 · 逐图诊断</option><option value="fixture">类别映射 · 合成故障</option></select></label>
-<div id="controls"><label>优化目标<select id="objective"><option value="building">建筑 IoU</option><option value="miou">四类 mIoU</option></select></label>
-<label>天空 IoU 最多下降（百分点）<input id="drop" required type="number" min="0" max="100" step="0.01" value="2"></label>
-<label>判定口径<select id="criterion"><option value="mean">三个种子的配对均值</option><option value="each">每个种子均须满足</option></select></label></div>
-<label>动作额度<input id="budget" required type="number" min="1" max="50" value="3"></label>
-<button class="primary" id="create">确认并新建任务</button></form><p class="muted">本地规则策略 · 冻结编码器 · 不调用付费模型。更改左侧设置只影响新任务。</p><div id="error" role="alert"></div></aside>
-<section><article><div class="row"><h2>研究决策</h2><small id="balance">未启动</small></div>
-<div id="status" aria-live="polite">确认任务后可逐步查看预测、检查结果与下一步。</div>
-<div id="chart"></div><p id="note" class="muted">历史数据只用于回放，候选配置需要在新样本上复验。</p>
-<div class="row"><button id="step" class="primary" disabled>执行下一步</button><button id="finish" disabled>运行至停止</button></div></article>
-<article><h2>证据时间线</h2><div id="events">尚无实验记录</div></article></section></div></main>
+:root{color-scheme:light;--ink:#172c34;--muted:#516872;--accent:#006b62;--wash:#e4f1ed;--rule:#ccd9d8;--paper:#fff;--warning:#914617;font:15px/1.55 system-ui,sans-serif;color:var(--ink);background:#f4f6f4}
+*{box-sizing:border-box}body{margin:0}header{padding:14px clamp(18px,4vw,64px);background:#16383e;color:white;display:flex;align-items:center;gap:16px}header b{letter-spacing:.02em;font-size:23px}header span{font-size:13px;color:#c8e4df}
+main{max-width:1300px;margin:auto;padding:28px clamp(14px,3vw,48px);display:grid;grid-template-columns:minmax(220px,290px) minmax(0,1fr);gap:24px}
+aside,article,dialog{background:var(--paper);border:1px solid var(--rule);border-radius:12px;padding:22px;min-width:0}aside{align-self:start}article+article{margin-top:18px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(21px,3vw,32px);line-height:1.3;overflow-wrap:anywhere}h2{font-size:18px}h3{font-size:16px}.row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
+button,select,input,textarea,.link{font:inherit;color:inherit}button,.link{background:white;border:1px solid var(--rule);border-radius:6px;padding:7px 12px;cursor:pointer;text-decoration:none}button:hover,.link:hover{border-color:var(--accent)}.primary{background:var(--accent);color:white;border-color:var(--accent)}button:disabled{opacity:.54;cursor:default}
+:focus-visible{outline:3px solid #007fae;outline-offset:2px}.muted,summary{font-size:13px;color:var(--muted)}aside .muted,#meta,#note,dialog .muted{margin-top:8px}.decision{padding:14px 16px;background:var(--wash);border-left:4px solid var(--accent);margin:18px 0 6px;font-weight:650}
+#history{display:grid;gap:6px;margin:14px 0;max-height:55vh;overflow:auto}.entry{text-align:left;overflow-wrap:anywhere}.entry strong,.entry small{display:block}.entry small{color:var(--muted)}.entry[aria-current=true]{background:var(--wash);border-color:var(--accent)}
+.line{border-top:1px solid var(--rule);padding:14px 0}.line p{margin:5px 0}.line details{margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f5;padding:10px;font-size:12px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:6px;border-bottom:1px solid var(--rule)}th:first-child,td:first-child{text-align:left}.metrics{margin-top:14px;overflow:auto}.negative,.error{color:var(--warning)}.error:empty{display:none}.error{margin:10px 0}summary{cursor:pointer}article>h2{margin-bottom:10px}
+dialog{width:min(520px,94vw);max-height:90vh;color:var(--ink)}dialog::backdrop{background:#122c3699}label{display:block;font-weight:600;margin-top:12px}input,textarea,select{display:block;width:100%;padding:8px;border:1px solid #9fb3b5;border-radius:5px;background:white}textarea{resize:vertical}a{color:var(--accent)}[hidden]{display:none!important}
+@media(max-width:720px){main{grid-template-columns:1fr;gap:12px}aside,article{padding:16px}#history{max-height:150px}header{padding:10px 16px}}
+</style>
+</head>
+<body>
+<header><b>VisionLab</b><span>本地研究工作台</span></header>
+<main><aside><div class="row"><h2>研究任务</h2><button id="new" class="primary">新建任务</button></div>
+<nav id="history" aria-label="已保存的任务"></nav><button id="more" hidden>加载更多</button>
+<p id="catalogError" class="error" role="alert"></p></aside>
+<section><article><p id="meta" class="muted"></p><h1 id="title">选择或创建研究任务</h1>
+<p id="status" class="decision" aria-live="polite">导入基线和候选配置的分割指标，或打开内置实验。</p>
+<p id="note" class="muted"></p><div id="metrics" class="metrics"></div>
+<div class="actions"><button id="step" class="primary" disabled>执行下一步</button><button id="finish" disabled>运行至停止</button><button id="pause" hidden>本步后暂停</button></div>
+<p id="error" class="error" role="alert"></p></article>
+<article><div class="row"><h2>证据时间线</h2><div id="downloads" class="row" hidden><a id="source" hidden>原始 CSV</a><a id="report">导出报告</a><button id="export">导出 JSON</button></div></div><div id="events" class="muted">尚未打开任务</div></article>
+</section></main>
+<dialog id="editor"><form id="spec"><div class="row"><h2>新建研究任务</h2><button id="close" type="button">关闭</button></div>
+<label for="mode">数据来源</label><select id="mode"><option value="paired">导入我的分割结果</option><option value="replay">建筑分割 · 历史回放</option><option value="diagnosis">街景 · 逐图诊断</option><option value="fixture">类别映射 · 合成故障</option></select>
+<div id="importBox"><label for="file">配对结果 CSV</label><input id="file" type="file" accept=".csv,text/csv" required>
+<p class="muted">每个种子各填一行 baseline 和 candidate，四类 IoU 均填 0–1。<a href="/api/paired-template.csv" download="visionlab-template.csv">下载示例模板</a></p></div>
+<label for="request">研究问题</label><textarea id="request" rows="2" required maxlength="4000" placeholder="例如：候选配置的建筑 IoU 提升是否值得替换基线？"></textarea>
+<div id="controls"><label for="objective">需要提升的目标</label><select id="objective"><option value="building">建筑 IoU 均值</option><option value="miou">四类 mIoU 均值</option></select>
+<label for="drop">天空 IoU 最多下降（百分点）</label><input id="drop" required type="number" min="0" max="100" step="any" value="2">
+<label for="criterion">限降判据</label><select id="criterion"><option value="mean">配对种子的均值</option><option value="each">每个种子均须满足</option></select></div>
+<label for="budget">最多执行动作数</label><input id="budget" required type="number" min="1" max="50" value="2">
+<p class="muted">按以上字段确定执行条件，原文随任务保存。确认后冻结数据和判据。</p><p id="formError" class="error" role="alert"></p>
+<div class="actions"><button class="primary" id="create">确认并创建</button></div></form></dialog>
 <script>
-const $=id=>document.getElementById(id),token='__TOKEN__',names={screen:'跨种子反例筛选',pixels:'逐图混淆计数',compare:'配对指标复算',factorial:'复用已有双因素对照',verify:'独立进程复算',inspect:'检查混淆矩阵',repair:'修正类别映射',reverse:'反向复现故障'};
-let current,busy=false;
-function el(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
-function render(v){
- current=v;const s=v.skill;$('balance').textContent='剩余 '+s.remaining+' / '+s.limits.max_actions+' 次';
- $('status').textContent=v.decision+(v.options.length?' · '+names[v.options[0]]:'');
- $('note').textContent=s.limits.mode==='replay'?'历史回放 · '+s.limits.objective+' ↑ · 天空限降 '+s.limits.max_drop_pp+' pp · '+(s.limits.criterion==='each'?'逐种子':'均值')+'。新样本尚未验收。':s.limits.mode==='diagnosis'?'基于冻结编码器与确认集逐图记录。':'合成真值样例，结论仅适用于本次注入故障。';
- $('events').replaceChildren();$('chart').replaceChildren();
- for(const r of v.timeline){
- const b=el('div','','line');b.append(el('b','0'+r.ordinal+'　'+names[r.action]),el('p',r.hypothesis),el('p','事前预测 · '+r.prediction,'muted'),el('p',r.reflection));const d=el('details','');d.append(el('summary','查看原始证据'),el('pre',JSON.stringify(r.result,null,2)));b.append(d);$('events').append(b);
- if(r.action==='compare'){for(const [k,name] of [['building','建筑'],['miou','mIoU'],['sky','天空']]){
- const x=r.result.metrics[k].delta*100,line=el('div','','metric'),bar=el('div','','track'),fill=el('i','');fill.style.width=Math.min(50,Math.abs(x))+'%';fill.style[x<0?'right':'left']='50%';if(x<0)fill.style.background='#bc5528';bar.append(fill);line.append(el('span',name),bar,el('strong',(x>=0?'+':'')+x.toFixed(2)+' pp'));$('chart').append(line)}}
- }
- if(!v.timeline.length)$('events').textContent='已冻结任务，等待执行。';
- $('export').disabled=false;buttons();
+const $ = id => document.getElementById(id);
+const token='__TOKEN__';
+const modes = {paired:'导入的配对结果', replay:'历史回放', diagnosis:'街景逐图诊断', fixture:'合成映射故障'};
+const names = {screen:'跨种子反例筛选', pixels:'逐图混淆计数', compare:'配对指标复算', factorial:'双因素对照', verify:'独立进程复算', inspect:'检查混淆矩阵', repair:'修正类别映射', reverse:'反向复现故障'};
+const defaults = {paired:'判断候选配置能否替换基线', replay:'复核 8/8 配置是否满足天空限降条件', diagnosis:'定位稳定退步样本的类别', fixture:'诊断合成类别映射故障'};
+let current = null, busy = false, stop = false, nextAfter = null, navigation = 0, loading = false;
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
 }
-function buttons(){for(const id of ['step','finish'])$(id).disabled=busy||!current?.options.length;$('create').disabled=busy}
-async function api(path,data){const r=await fetch('/api/tasks'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-VisionLab':token},body:data?JSON.stringify(data):undefined});if(!r.ok)throw Error('请求失败 '+r.status);return r.json()}
-async function act(fn){if(busy)return;busy=true;buttons();$('error').textContent='';try{await fn()}catch(e){$('error').textContent=e.message}finally{busy=false;buttons()}}
-$('mode').onchange=()=>{$('controls').hidden=$('mode').value!=='replay'};
-$('spec').onsubmit=e=>{e.preventDefault();act(async()=>{const mode=$('mode').value;
- render(await api('',{mode,objective:$('objective').value,request:mode==='replay'?'复核 8/8 是否满足限降条件':mode==='diagnosis'?'定位稳定退步样本的类别':'诊断合成映射错误',criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)}));location.hash=current.skill.task})};
-for(const id of ['step','finish'])$(id).onclick=()=>act(async()=>{do{render(await api('/'+current.skill.task+'/advance',{}))}while(id==='finish'&&current.options.length)});
-$('export').onclick=()=>{const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));a.download='research-'+current.skill.task+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
-function resume(){if(/^#[a-f0-9]{32}$/.test(location.hash))act(async()=>render(await api('/'+location.hash.slice(1))))}resume();addEventListener('hashchange',resume);
+async function api(path, data, extraHeaders={}) {
+  const options = data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-VisionLab':token,...extraHeaders}, body:JSON.stringify(data)};
+  const response = await fetch('/api/tasks' + path, options);
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))).detail;
+    throw Error(typeof detail === 'string' ? detail : '请求失败（' + response.status + '）');
+  }
+  return response.json();
+}
+function controls() {
+  for (const id of ['step','finish']) $(id).disabled = busy || !current?.options.length;
+  $('new').disabled = busy;
+  $('create').disabled = busy;
+  for (const button of $('history').querySelectorAll('button')) {
+    button.disabled = busy;
+    button.setAttribute('aria-current', String(button.dataset.task === current?.skill.task));
+  }
+}
+function metricTable(result) {
+  const table = el('table',''), head = table.createTHead().insertRow();
+  for (const label of ['指标','基线','候选','变化（百分点）']) head.append(el('th',label));
+  for (const [key,label] of [['building','建筑 IoU'],['sky','天空 IoU'],['miou','四类 mIoU']]) {
+    const m = result.metrics[key], row = table.insertRow();
+    row.append(el('th',label),el('td',(100*m.baseline).toFixed(2)+'%'),el('td',(100*m.candidate).toFixed(2)+'%'),
+      el('td',(m.delta >= 0 ? '+' : '')+(100*m.delta).toFixed(2),m.delta < 0 ? 'negative' : ''));
+  }
+  return table;
+}
+function render(view) {
+  current = view;
+  const s = view.skill, spec = s.limits, resource = '/api/tasks/' + encodeURIComponent(s.task);
+  $('meta').textContent = modes[spec.mode] + ' · 版本 ' + s.version + ' · 剩余 ' + s.remaining + ' / ' + spec.max_actions + ' 次动作';
+  $('title').textContent = spec.request;
+  $('status').textContent = view.decision + (view.options.length ? ' · 下一步：' + names[view.options[0]] : '');
+  const paired = ['paired','replay'].includes(spec.mode);
+  $('note').textContent = paired ? (spec.objective === 'building' ? '建筑 IoU' : '四类 mIoU') + ' 均值须提升；天空限降 '+spec.max_drop_pp+' 个百分点，按'+(spec.criterion==='each'?'每个种子':'配对均值')+'判定。' : '';
+  $('metrics').replaceChildren();
+  $('events').replaceChildren();
+  for (const event of view.timeline) {
+    const block = el('section','','line');
+    block.append(el('h3',event.ordinal+' · '+names[event.action]),el('p',event.hypothesis),el('p','事前预测 · '+event.prediction),el('p',event.reflection));
+    const details = el('details','');
+    details.append(el('summary','查看原始证据'),el('pre',JSON.stringify(event.result,null,2)));
+    block.append(details);
+    $('events').append(block);
+    if (event.action === 'compare') {
+      $('metrics').append(metricTable(event.result));
+      const differences = event.result.metrics.sky.by_seed;
+      const index = differences.indexOf(Math.min(...differences));
+      $('metrics').append(el('p','天空变化最小的种子 '+event.result.seeds[index]+'：'+(100*differences[index]).toFixed(2)+' 个百分点。','muted'));
+    }
+  }
+  if (!view.timeline.length) $('events').textContent = '任务已保存，等待执行第一项检查。';
+  $('downloads').hidden = false;
+  $('source').hidden = spec.mode !== 'paired';
+  $('source').href = resource + '/source.csv?version=' + s.version;
+  $('source').download = 'source-' + s.task + '.csv';
+  $('report').href = resource + '/report?version=' + s.version + '&completed=' + view.timeline.length;
+  $('report').download = 'report-' + s.task + '.txt';
+  controls();
+}
+function clearView() {
+  current = null;
+  $('title').textContent = '选择或创建研究任务';
+  $('status').textContent = '导入基线和候选配置的分割指标，或打开内置实验。';
+  for (const id of ['meta','note','metrics','events']) $(id).replaceChildren();
+  $('downloads').hidden = true;
+  controls();
+}
+async function catalog(reset=true) {
+  try {
+    const page = await api('?after='+encodeURIComponent(reset ? '' : nextAfter));
+    if (reset) $('history').replaceChildren();
+    for (const item of page.items) {
+      const button = el('button','','entry');
+      button.dataset.task = item.task;
+      button.append(el('strong',item.request),el('small',modes[item.mode]+' · '+item.task.slice(0,8)));
+      button.onclick = () => openTask(item.task);
+      $('history').append(button);
+    }
+    if (!$('history').children.length) $('history').append(el('p','暂无已保存任务','muted'));
+    nextAfter = page.next_after;
+    $('more').hidden = !nextAfter;
+    $('catalogError').textContent = '';
+    controls();
+  } catch (e) { $('catalogError').textContent = e.message; }
+}
+$('more').onclick = async () => { $('more').disabled = true; await catalog(false); $('more').disabled = false; };
+function setLocation(task) {
+  const hash = '#' + encodeURIComponent(task);
+  if (location.hash !== hash) history.pushState(null,'',hash);
+}
+async function openTask(task, push=true) {
+  const generation = ++navigation;
+  clearView();
+  loading = true; busy = true; controls(); $('error').textContent = '';
+  try {
+    const view = await api('/'+encodeURIComponent(task));
+    if (generation === navigation) {
+      render(view);
+      if (push) setLocation(task);
+    }
+  } catch (e) { if (generation === navigation) $('error').textContent = e.message; }
+  finally { if (generation === navigation) { busy=false; loading=false; controls(); } }
+}
+function resume() {
+  stop = true;
+  if (busy && !loading) return;
+  try {
+    const task = decodeURIComponent(location.hash.slice(1));
+    if (task) openTask(task,false);
+    else { ++navigation; busy=false; loading=false; clearView(); }
+  } catch { $('error').textContent = '任务地址无效'; }
+}
+window.addEventListener('hashchange',resume);
+let creationKey = crypto.randomUUID();
+$('spec').oninput = () => { creationKey = crypto.randomUUID(); };
+$('new').onclick = () => { creationKey = crypto.randomUUID(); $('formError').textContent=''; $('editor').showModal(); };
+$('close').onclick = () => $('editor').close();
+function modeFields() {
+  const mode = $('mode').value;
+  $('importBox').hidden = mode !== 'paired';
+  $('file').required = mode === 'paired';
+  $('controls').hidden = !['paired','replay'].includes(mode);
+  $('drop').disabled = $('controls').hidden;
+  $('budget').value = ['paired','diagnosis'].includes(mode) ? 2 : 3;
+  if (!$('request').value.trim() || Object.values(defaults).includes($('request').value)) $('request').value = defaults[mode];
+}
+$('mode').onchange = modeFields;
+modeFields();
+$('spec').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) return;
+  busy=true; controls(); $('formError').textContent='';
+  try {
+    const mode=$('mode').value;
+    const body={mode,request:$('request').value.trim(),objective:$('objective').value,criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)};
+    if (mode==='paired') {
+      const file=$('file').files[0];
+      if (!file || file.size > 512*1024) throw Error('请选择不超过 512 KiB 的 UTF-8 CSV');
+      body.source_csv = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
+    }
+    const view=await api('',body,{'Idempotency-Key':creationKey});
+    setLocation(view.skill.task); render(view);
+    $('error').textContent=''; $('editor').close();
+    await catalog();
+  } catch (err) { $('formError').textContent=err.message; }
+  finally { busy=false; controls(); }
+};
+async function advance(all) {
+  if (busy || !current?.options.length) return;
+  const task=current.skill.task, hash=location.hash;
+  busy=true; stop=false; controls();
+  $('pause').hidden=!all; $('error').textContent='';
+  try {
+    do {
+      const view=await api('/'+encodeURIComponent(task)+'/advance',{version:current.skill.version,completed:current.timeline.length});
+      render(view);
+    } while (all && !stop && current.options.length && hash===location.hash);
+  } catch (e) { $('error').textContent=e.message; }
+  finally { busy=false; $('pause').hidden=true; controls(); if (hash!==location.hash) resume(); }
+}
+$('step').onclick=()=>advance(false);
+$('finish').onclick=()=>advance(true);
+$('pause').onclick=()=>{stop=true; $('pause').hidden=true;};
+$('export').onclick=()=>{
+  const a=el('a',''); a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));
+  a.download='research-'+current.skill.task+'.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+catalog();
+resume();
 </script></body></html>
