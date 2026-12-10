@@ -3,6 +3,7 @@
 from sqlalchemy import select
 from .store import tasks, runs, digest
 from .policy import skill
+from .diagnosis import screen, explain
 from .metrics import compare, factorial
 import subprocess, sys, json
 from .store import ROOT
@@ -24,7 +25,7 @@ def fixture(action):
     )
 
 
-def execute(engine, task, version, action, role="research"):
+def execute(engine, task, version, action, role="research", plan=None):
     """All operations are bounded local reads. Crash rolls back claim and result together."""
     with engine.begin() as db:
         if db.dialect.name == "sqlite":
@@ -48,9 +49,12 @@ def execute(engine, task, version, action, role="research"):
             .all()
         )
         done = {x["action"]: x for x in prior}
-        required = {"verify": "compare", "repair": "inspect", "reverse": "repair"}.get(
-            action
-        )
+        required = {
+            "pixels": "screen",
+            "verify": "compare",
+            "repair": "inspect",
+            "reverse": "repair",
+        }.get(action)
         if required and required not in done:
             raise ValueError("missing prerequisite")
         result = db.execute(
@@ -62,7 +66,11 @@ def execute(engine, task, version, action, role="research"):
         )
         if result.rowcount != 1:
             raise RuntimeError("budget exhausted")
-        if action == "compare":
+        if action == "screen":
+            out = screen()
+        elif action == "pixels":
+            out = explain(done["screen"]["result"])
+        elif action == "compare":
             out = compare(db)
         elif action == "factorial":
             out = factorial(db)
@@ -93,6 +101,7 @@ def execute(engine, task, version, action, role="research"):
             result=out,
             spec_hash=s["spec_hash"],
             ordinal=len(done) + 1,
+            plan=plan,
         )
         db.execute(
             runs.insert().values(

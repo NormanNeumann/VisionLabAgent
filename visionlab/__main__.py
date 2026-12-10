@@ -26,7 +26,9 @@ def main():
     )
     c.add_argument("--actions", type=int, required=True)
     c.add_argument("--criterion", choices=["each", "mean"], default="mean")
-    c.add_argument("--mode", choices=["replay", "fixture"], default="replay")
+    c.add_argument(
+        "--mode", choices=["replay", "fixture", "diagnosis"], default="replay"
+    )
     c.add_argument("--expected", type=int, default=0)
     step = sub.add_parser("run")
     step.add_argument("task")

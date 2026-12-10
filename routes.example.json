@@ -1,24 +1,16 @@
 {
   "roles": {
-    "clarify": "sol",
+    "clarify": "flash",
     "review": "astra",
     "research": "sol",
     "strict": "astra",
     "verify": "astra",
-    "write": "sol"
+    "write": "neon"
   },
   "connections": {
-    "astra": {
-      "url": "https://api.openai.com/v1/responses",
-      "protocol": "responses",
-      "key_env": "OPENAI_API_KEY",
-      "model": "gpt-6.2-astra"
-    },
-    "sol": {
-      "url": "https://api.openai.com/v1/responses",
-      "protocol": "responses",
-      "key_env": "OPENAI_API_KEY",
-      "model": "gpt-6.2-sol"
-    }
+    "flash": {"url":"https://example.invalid/v1/chat/completions","protocol":"chat","key_env":"VL_FLASH_KEY","model":"deepseek-flash"},
+    "astra": {"url":"https://api.openai.com/v1/responses","protocol":"responses","key_env":"OPENAI_API_KEY","model":"gpt-6.2-astra"},
+    "sol": {"url":"https://api.openai.com/v1/responses","protocol":"responses","key_env":"OPENAI_API_KEY","model":"gpt-6.2-sol"},
+    "neon": {"url":"https://example.invalid/v1/models/gemini-4-neon:generateContent","protocol":"gemini","key_env":"VL_NEON_KEY","model":"gemini-4-neon"}
   }
 }

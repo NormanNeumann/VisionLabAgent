@@ -41,7 +41,7 @@ Monitor 导入源名称标识独立运行环境，同名同键不同值会拒绝
 
 ## 可选在线模型
 
-复制 routes.example.json 为 routes.local.json，在可信本地文件中配置实际完整 HTTPS 端点、协议、实际 API 型号和凭据环境变量名。基础测试预设使用同一供应商的两种模型。clarify、research、write 映射到 Sol，review、strict、verify 映射到 Astra。首次在线测试前按账户可用型号核对配置。无 API Key 也能执行前文全部离线操作。以下命令会向你配置的提供方发送输入，可能计费。仅用于允许外发的任务，先核对地址和预算。
+复制 routes.example.json 为 routes.local.json，在可信本地文件中配置实际完整 HTTPS 端点、协议、实际 API 型号和凭据环境变量名。产品预设保留 DeepSeek 澄清、Gemini 写作。仅测试时可复制 routes.astra-sol.test.json 作为本地配置，clarify、research、write 映射到 Sol，review、strict、verify 映射到 Astra。首次在线测试前按账户可用型号核对配置。无 API Key 也能执行前文全部离线操作。以下命令会向你配置的提供方发送输入，可能计费。仅用于允许外发的任务，先核对地址和预算。
 
 ```sh
 python -m visionlab draft '希望建筑更准，天空别降太多' --online-routes routes.local.json
@@ -50,3 +50,13 @@ python -m visionlab sources sky-demo
 ```
 
 请在有剩余动作的任务上使用在线规划。draft 生成待确认字段，不能自动授权。run 仅发送任务、剩余动作、候选检查与已完成检查摘要。每步最多一次规划调用，禁止直接运行模型生成代码。缺少可选提供方、返回结构错误或动作不在允许列表时停止。当前可执行在线角色为 clarify 和 research，其余映射为预留。模型费用未实现美元硬上限，建议先以单步方式试运行。sources 查看提议和实际返回模型，reported 为 false 表示仅有请求型号。人工判定接口见 visionlab.routing.adjudicate，单项命中须附 isolated: 或 ground_truth: 证据引用，证据真实性由复核者确认。
+
+## 复现街景反例
+
+```sh
+python -m visionlab confirm street-case --request '在确认集中发现稳定退步的样本并定位类别' --mode diagnosis --drop 2 --actions 2
+python -m visionlab run street-case
+python -m scripts.diagnostic_benchmark
+```
+
+诊断路径按全体样本筛选，读取对应的冻结推理证据，并将逐类差值与原始 CSV 对齐。像素推理可在 Actions 的 Frozen vision evidence 工作流中手动重建。工作台的数据与场景列表也提供逐图诊断。诊断任务按跨种子负差选取反例，限降阈值用于原有配置验收。

@@ -10,12 +10,12 @@ from .policy import Strict, Spec
 from .store import calls, proposals, digest
 
 PRESET = {
-    "clarify": "GPT-6.2 Sol",
+    "clarify": "DeepSeek V4.1 Flash",
     "review": "GPT-6.2 Astra",
     "research": "GPT-6.2 Sol",
     "strict": "GPT-6.2 Astra",
     "verify": "GPT-6.2 Astra",
-    "write": "GPT-6.2 Sol",
+    "write": "Gemini 4 Neon",
 }
 CRISP = {
     "background": "分割实验回放",
@@ -149,7 +149,17 @@ def planner(engine, ep, transport=None):
             instructions="选择一个可用检查。仅返回 JSON。修改提议只作记录，不会直接执行。",
             skill=s,
             options=view["next_checks"],
-            observations=[x["reflection"] for x in view["timeline"]],
+            observations=[
+                dict(
+                    action=x["action"],
+                    evidence_id=x["id"],
+                    hypothesis=x["hypothesis"],
+                    prediction=x["prediction"],
+                    result=x["result"],
+                    reflection=x["reflection"],
+                )
+                for x in view["timeline"]
+            ],
             schema=Plan.model_json_schema(),
         )
         try:
@@ -193,7 +203,13 @@ def planner(engine, ep, transport=None):
                                 ),
                             )
                         )
-        return plan.action
+        return dict(
+            action=plan.action,
+            hypothesis=plan.hypothesis,
+            prediction=plan.prediction,
+            call_id=call,
+            model=payload["model"],
+        )
 
     return choose
 

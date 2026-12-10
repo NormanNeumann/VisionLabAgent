@@ -17,7 +17,7 @@ select,input{display:block;width:100%;margin-top:6px;font-weight:400}button{curs
 </style></head><body><header><div><b>◩　VisionLab</b><span>RESEARCH WORKSPACE　/　LOCAL</span></div></header>
 <main><div class="row"><div><div class="eyebrow">01　/　SEGMENTATION</div><h1>实验工作台</h1></div><button id="export" disabled>导出研究记录 ↓</button></div>
 <div class="grid"><aside><h2>研究任务</h2><form id="spec">
-<label>数据与场景<select id="mode"><option value="replay">建筑分割 · 历史回放</option><option value="fixture">类别映射 · 合成故障</option></select></label>
+<label>数据与场景<select id="mode"><option value="replay">建筑分割 · 历史回放</option><option value="diagnosis">街景 · 逐图诊断</option><option value="fixture">类别映射 · 合成故障</option></select></label>
 <div id="controls"><label>优化目标<select id="objective"><option value="building">建筑 IoU</option><option value="miou">四类 mIoU</option></select></label>
 <label>天空 IoU 最多下降（百分点）<input id="drop" required type="number" min="0" max="100" step="0.01" value="2"></label>
 <label>判定口径<select id="criterion"><option value="mean">三个种子的配对均值</option><option value="each">每个种子均须满足</option></select></label></div>
@@ -29,13 +29,13 @@ select,input{display:block;width:100%;margin-top:6px;font-weight:400}button{curs
 <div class="row"><button id="step" class="primary" disabled>执行下一步</button><button id="finish" disabled>运行至停止</button></div></article>
 <article><h2>证据时间线</h2><div id="events">尚无实验记录</div></article></section></div></main>
 <script>
-const $=id=>document.getElementById(id),token='__TOKEN__',names={compare:'配对指标复算',factorial:'复用已有双因素对照',verify:'独立进程复算',inspect:'检查混淆矩阵',repair:'修正类别映射',reverse:'反向复现故障'};
+const $=id=>document.getElementById(id),token='__TOKEN__',names={screen:'跨种子反例筛选',pixels:'逐图混淆计数',compare:'配对指标复算',factorial:'复用已有双因素对照',verify:'独立进程复算',inspect:'检查混淆矩阵',repair:'修正类别映射',reverse:'反向复现故障'};
 let current,busy=false;
 function el(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
 function render(v){
  current=v;const s=v.skill;$('balance').textContent='剩余 '+s.remaining+' / '+s.limits.max_actions+' 次';
  $('status').textContent=v.decision+(v.options.length?' · '+names[v.options[0]]:'');
- $('note').textContent=s.limits.mode==='replay'?'历史回放 · '+s.limits.objective+' ↑ · 天空限降 '+s.limits.max_drop_pp+' pp · '+(s.limits.criterion==='each'?'逐种子':'均值')+'。新样本尚未验收。':'合成真值样例，结论仅适用于本次注入故障。';
+ $('note').textContent=s.limits.mode==='replay'?'历史回放 · '+s.limits.objective+' ↑ · 天空限降 '+s.limits.max_drop_pp+' pp · '+(s.limits.criterion==='each'?'逐种子':'均值')+'。新样本尚未验收。':s.limits.mode==='diagnosis'?'基于冻结编码器与确认集逐图记录。':'合成真值样例，结论仅适用于本次注入故障。';
  $('events').replaceChildren();$('chart').replaceChildren();
  for(const r of v.timeline){
  const b=el('div','','line');b.append(el('b','0'+r.ordinal+'　'+names[r.action]),el('p',r.hypothesis),el('p','事前预测 · '+r.prediction,'muted'),el('p',r.reflection));const d=el('details','');d.append(el('summary','查看原始证据'),el('pre',JSON.stringify(r.result,null,2)));b.append(d);$('events').append(b);
@@ -48,9 +48,9 @@ function render(v){
 function buttons(){for(const id of ['step','finish'])$(id).disabled=busy||!current?.options.length;$('create').disabled=busy}
 async function api(path,data){const r=await fetch('/api/tasks'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-VisionLab':token},body:data?JSON.stringify(data):undefined});if(!r.ok)throw Error('请求失败 '+r.status);return r.json()}
 async function act(fn){if(busy)return;busy=true;buttons();$('error').textContent='';try{await fn()}catch(e){$('error').textContent=e.message}finally{busy=false;buttons()}}
-$('mode').onchange=()=>{$('controls').hidden=$('mode').value==='fixture'};
+$('mode').onchange=()=>{$('controls').hidden=$('mode').value!=='replay'};
 $('spec').onsubmit=e=>{e.preventDefault();act(async()=>{const mode=$('mode').value;
- render(await api('',{mode,objective:$('objective').value,request:mode==='replay'?'复核 8/8 是否满足限降条件':'诊断合成映射错误',criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)}));location.hash=current.skill.task})};
+ render(await api('',{mode,objective:$('objective').value,request:mode==='replay'?'复核 8/8 是否满足限降条件':mode==='diagnosis'?'定位稳定退步样本的类别':'诊断合成映射错误',criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)}));location.hash=current.skill.task})};
 for(const id of ['step','finish'])$(id).onclick=()=>act(async()=>{do{render(await api('/'+current.skill.task+'/advance',{}))}while(id==='finish'&&current.options.length)});
 $('export').onclick=()=>{const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));a.download='research-'+current.skill.task+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 function resume(){if(/^#[a-f0-9]{32}$/.test(location.hash))act(async()=>render(await api('/'+location.hash.slice(1))))}resume();addEventListener('hashchange',resume);

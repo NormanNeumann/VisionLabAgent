@@ -6,6 +6,11 @@ from .policy import skill
 from .harness import execute
 
 CHECKS = {
+    "screen": ("总体上涨可能掩盖单图退步", "在完整配对的图像中检索所有种子退步的样本"),
+    "pixels": (
+        "天空误分建筑增加，或其他在场类别退步",
+        "若天空误分是跨种子现象，三个种子天空→建筑计数应均上升；逐类 IoU 可检验其他类别解释",
+    ),
     "compare": ("历史确认集的关键类可能退步", "如果任一指定判据超限，保留原配置"),
     "factorial": (
         "两个聚类改动可能产生稳定正协同",
@@ -19,6 +24,10 @@ CHECKS = {
 
 
 def reflect(action, out):
+    if action == "screen":
+        return f"检查 {out['images']} 张，{out['negatives']} 张在全部种子下降，最弱样本为 {out.get('image','无')}。"
+    if action == "pixels":
+        return out["summary"]
     if action == "compare":
         diff = out["metrics"]["sky"]["delta"]
         return f"天空 IoU 变化 {diff*100:+.2f} pp。聚合值无法证明退步原因。"
@@ -53,8 +62,8 @@ def snapshot(engine, task):
         timeline.append(
             dict(
                 **rec,
-                hypothesis=CHECKS[a][0],
-                prediction=CHECKS[a][1],
+                hypothesis=(rec.get("plan") or {}).get("hypothesis", CHECKS[a][0]),
+                prediction=(rec.get("plan") or {}).get("prediction", CHECKS[a][1]),
                 reflection=reflect(a, rec["result"]),
             )
         )
@@ -63,7 +72,17 @@ def snapshot(engine, task):
     state = "running"
     decision = "继续检查"
     options = []
-    if spec["mode"] == "fixture":
+    if spec["mode"] == "diagnosis":
+        if "screen" not in done:
+            options = ["screen"]
+        elif not done["screen"]["negatives"]:
+            state, decision = "complete", "未发现跨种子稳定退步样本"
+        elif "pixels" not in done:
+            options = ["pixels"]
+        else:
+            state = "localized" if done["pixels"]["available"] else "paused"
+            decision = done["pixels"]["summary"]
+    elif spec["mode"] == "fixture":
         if "inspect" not in done:
             options = ["inspect"]
         elif done["inspect"]["accuracy"] != 0:
@@ -126,7 +145,18 @@ def run(engine, task, steps=50, planner=None):
         if not view["options"]:
             return view
         choice = planner(view) if planner else view["options"][0]
+        plan = choice if isinstance(choice, dict) else None
+        if plan:
+            choice = plan["action"]
         if choice not in view["options"]:
             raise PermissionError("ineligible action")
-        execute(engine, task, view["skill"]["version"], choice)
+        if plan is None:
+            hypothesis, prediction = view["next_checks"][choice]
+            plan = dict(
+                action=choice,
+                hypothesis=hypothesis,
+                prediction=prediction,
+                model="offline-policy",
+            )
+        execute(engine, task, view["skill"]["version"], choice, plan=plan)
     return snapshot(engine, task)

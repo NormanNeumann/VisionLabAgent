@@ -36,3 +36,20 @@ def test_reverse():
     v = run(e, "t")
     assert v["state"] == "confirmed"
     assert [r["result"]["accuracy"] for r in v["timeline"]] == [0, 1, 0]
+
+
+def test_blind_screening_and_evidence(tmp_path):
+    from visionlab.diagnosis import screen, explain
+
+    case = screen()
+    assert case["images"] == 56 and case["negatives"] == 1 and case["positives"] == 41
+    assert not explain(case, tmp_path / "absent.json")["available"]
+    e = connect("sqlite://")
+    confirm(
+        e,
+        "d",
+        Spec(request="找稳定反例", mode="diagnosis", max_drop_pp=2, max_actions=2),
+    )
+    v = run(e, "d")
+    assert v["timeline"][0]["result"]["image"] == case["image"]
+    assert v["state"] == "localized"

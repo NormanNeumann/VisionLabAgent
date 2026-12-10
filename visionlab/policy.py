@@ -20,7 +20,7 @@ class Spec(Strict):
     objective: Literal["building", "miou"] = "building"
     freeze_encoder: Literal[True] = True
     allow_external: Literal[False] = False
-    mode: Literal["replay", "fixture"] = "replay"
+    mode: Literal["replay", "fixture", "diagnosis"] = "replay"
     seed_ids: tuple[int, ...] = (0, 1, 42)
 
     @model_validator(mode="after")
@@ -87,6 +87,7 @@ def skill(db, task, role="research"):
     spec, row = get(db, task)
     allowed = {
         "replay": ["compare", "factorial", "verify"],
+        "diagnosis": ["screen", "pixels"],
         "fixture": ["inspect", "repair", "reverse"],
     }[spec.mode]
     if role == "review":

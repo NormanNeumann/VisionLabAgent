@@ -61,10 +61,15 @@ def test_origin(monkeypatch):
         )
 
     choose = planner(e, endpoint("chat"), httpx.MockTransport(stub))
-    run(e, "x", 1, choose)
+    observed = run(e, "x", 1, choose)
     with pytest.raises(PermissionError):
         run(e, "x", 1, choose)
+    assert observed["timeline"][0]["hypothesis"] == "swap"
+    assert observed["timeline"][0]["prediction"] == "errors"
     src = sources(e, "x")
+    assert observed["timeline"][0]["plan"]["call_id"] in {
+        r["id"] for r in src["model_calls"]
+    }
     assert len(src["model_calls"]) == 2 and len(src["proposals"]) == 1
     assert src["proposals"][0]["payload"]["model"] == "actual-v2"
     assert memory(e, "x", "both")["knowledge"]["status"] == "unavailable"
