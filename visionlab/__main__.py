@@ -15,6 +15,9 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     serve = sub.add_parser("serve", help="启动本地研究工作台")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--open-browser", action="store_true", help="监听成功后打开本机工作台"
+    )
     sub.add_parser("import")
     m = sub.add_parser("monitor")
     m.add_argument("path")
@@ -52,9 +55,45 @@ def main():
     if args.cmd == "serve":
         import uvicorn
 
-        uvicorn.run(
+        config = uvicorn.Config(
             "visionlab.api:create_app", factory=True, host="127.0.0.1", port=args.port
         )
+        if args.open_browser:
+            from http.client import HTTPConnection, HTTPException
+            import threading
+            import webbrowser
+
+            url = f"http://127.0.0.1:{args.port}/"
+            connection = HTTPConnection("127.0.0.1", args.port, timeout=0.5)
+            try:
+                connection.request("GET", "/api/workbench/interfaces")
+                response = connection.getresponse()
+                if response.status == 200:
+                    ports = json.loads(response.read(65536))
+                    if (
+                        isinstance(ports, dict)
+                        and {"brief.confirm", "models.route"} <= ports.keys()
+                    ):
+                        webbrowser.open(url)
+                        return
+            except (OSError, HTTPException, ValueError):
+                pass
+            finally:
+                connection.close()
+
+            class BrowserServer(uvicorn.Server):
+                async def startup(self, sockets=None):
+                    await super().startup(sockets=sockets)
+                    if self.started:
+                        threading.Thread(
+                            target=webbrowser.open,
+                            args=(url,),
+                            daemon=True,
+                        ).start()
+
+            BrowserServer(config).run()
+        else:
+            uvicorn.Server(config).run()
         return
     engine = connect()
     if args.cmd == "draft":

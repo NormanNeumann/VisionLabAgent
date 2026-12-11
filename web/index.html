@@ -1,36 +1,45 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VisionLab · 研究工作台</title>
-<style>
-:root{color-scheme:light;--ink:#172c34;--muted:#516872;--accent:#006b62;--wash:#e4f1ed;--rule:#ccd9d8;--paper:#fff;--warning:#914617;font:15px/1.55 system-ui,sans-serif;color:var(--ink);background:#f4f6f4}
-*{box-sizing:border-box}body{margin:0}header{padding:14px clamp(18px,4vw,64px);background:#16383e;color:white;display:flex;align-items:center;gap:16px}header b{letter-spacing:.02em;font-size:23px}header span{font-size:13px;color:#c8e4df}
-main{max-width:1300px;margin:auto;padding:28px clamp(14px,3vw,48px);display:grid;grid-template-columns:minmax(220px,290px) minmax(0,1fr);gap:24px}
-aside,article,dialog{background:var(--paper);border:1px solid var(--rule);border-radius:12px;padding:22px;min-width:0}aside{align-self:start}article+article{margin-top:18px}
-h1,h2,h3,p{margin:0}h1{font-size:clamp(21px,3vw,32px);line-height:1.3;overflow-wrap:anywhere}h2{font-size:18px}h3{font-size:16px}.row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
-button,select,input,textarea,.link{font:inherit;color:inherit}button,.link{background:white;border:1px solid var(--rule);border-radius:6px;padding:7px 12px;cursor:pointer;text-decoration:none}button:hover,.link:hover{border-color:var(--accent)}.primary{background:var(--accent);color:white;border-color:var(--accent)}button:disabled{opacity:.54;cursor:default}
-:focus-visible{outline:3px solid #007fae;outline-offset:2px}.muted,summary{font-size:13px;color:var(--muted)}aside .muted,#meta,#note,dialog .muted{margin-top:8px}.decision{padding:14px 16px;background:var(--wash);border-left:4px solid var(--accent);margin:18px 0 6px;font-weight:650}
-#history{display:grid;gap:6px;margin:14px 0;max-height:55vh;overflow:auto}.entry{text-align:left;overflow-wrap:anywhere}.entry strong,.entry small{display:block}.entry small{color:var(--muted)}.entry[aria-current=true]{background:var(--wash);border-color:var(--accent)}
-.line{border-top:1px solid var(--rule);padding:14px 0}.line p{margin:5px 0}.line details{margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f5;padding:10px;font-size:12px}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:6px;border-bottom:1px solid var(--rule)}th:first-child,td:first-child{text-align:left}.metrics{margin-top:14px;overflow:auto}.negative,.error{color:var(--warning)}.error:empty{display:none}.error{margin:10px 0}summary{cursor:pointer}article>h2{margin-bottom:10px}
-dialog{width:min(520px,94vw);max-height:90vh;color:var(--ink)}dialog::backdrop{background:#122c3699}label{display:block;font-weight:600;margin-top:12px}input,textarea,select{display:block;width:100%;padding:8px;border:1px solid #9fb3b5;border-radius:5px;background:white}textarea{resize:vertical}a{color:var(--accent)}[hidden]{display:none!important}
-@media(max-width:720px){main{grid-template-columns:1fr;gap:12px}aside,article{padding:16px}#history{max-height:150px}header{padding:10px 16px}}
-</style>
-</head>
-<body>
-<header><b>VisionLab</b><span>本地研究工作台</span></header>
-<main><aside><div class="row"><h2>研究任务</h2><button id="new" class="primary">新建任务</button></div>
-<nav id="history" aria-label="已保存的任务"></nav><button id="more" hidden>加载更多</button>
-<p id="catalogError" class="error" role="alert"></p></aside>
-<section><article><p id="meta" class="muted"></p><h1 id="title">选择或创建研究任务</h1>
-<p id="status" class="decision" aria-live="polite">导入基线和候选配置的分割指标，或打开内置实验。</p>
-<p id="note" class="muted"></p><div id="metrics" class="metrics"></div>
-<div class="actions"><button id="step" class="primary" disabled>执行下一步</button><button id="finish" disabled>运行至停止</button><button id="pause" hidden>本步后暂停</button></div>
-<p id="error" class="error" role="alert"></p></article>
-<article><div class="row"><h2>证据时间线</h2><div id="downloads" class="row" hidden><a id="source" hidden>原始 CSV</a><a id="report">导出报告</a><button id="export">导出 JSON</button></div></div><div id="events" class="muted">尚未打开任务</div></article>
-</section></main>
-<dialog id="editor"><form id="spec"><div class="row"><h2>新建研究任务</h2><button id="close" type="button">关闭</button></div>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VisionLab Agent · 研究工作台</title><link rel="stylesheet" href="/assets/base.css"><link rel="stylesheet" href="/assets/workbench.css">
+<script>const token='__TOKEN__';</script>
+<script defer src="/assets/tasks.js"></script><script defer src="/assets/interfaces.js"></script><script defer src="/assets/workbench.js"></script></head>
+<body><div class="shell"><aside class="rail">
+<div class="brand"><span class="brandmark" aria-hidden="true">V</span><b>VisionLab</b></div>
+<div class="navgroup">工作空间</div>
+<nav id="sections" aria-label="工作台导航">
+<button data-page="projects"><i aria-hidden="true">▦</i>我的研究项目</button>
+<button data-page="progress"><i aria-hidden="true">↳</i>研究进展</button>
+<button data-page="evidence"><i aria-hidden="true">◫</i>实验与证据</button>
+<button data-page="reports"><i aria-hidden="true">≡</i>实验报告</button>
+<button data-page="settings"><i aria-hidden="true">⚙</i>模型与工具</button>
+</nav><div class="rail-foot"><span class="dot"></span> 本地工作台</div></aside>
+<main><div class="topbar">个人工作空间 <span>/</span> <b id="crumb">我的研究项目</b></div>
+<section data-panel="projects">
+<div class="heading"><div><h1>我的研究项目</h1><p>从已有仓库、数据和一个开放问题开始。</p></div><button class="primary" id="new">＋ 新建研究项目</button></div>
+<div class="project-board"><div class="row"><h2>项目任务书</h2><span class="muted">保存在当前浏览器</span></div><div id="brief-list"></div></div>
+<article><div class="row"><h2>研究运行</h2><button id="reference">新建参考实验</button></div><nav id="history" aria-label="已保存的任务"></nav><button id="more" hidden>加载更多</button><p id="catalogError" class="error" role="alert"></p></article>
+</section>
+<section data-panel="progress" hidden><div class="heading"><div><h1>研究进展</h1><p>查看实际执行路径、当前判断和下一项检查。</p></div></div>
+<div class="monitor-grid"><div><article><p id="meta" class="muted"></p><h2 id="title">尚未打开运行</h2><p id="status" class="decision" aria-live="polite">从项目列表打开一次研究运行，查看真实进度。</p><p id="note" class="muted"></p>
+<div id="path" class="path" aria-label="只读执行路径"></div>
+<div class="actions"><button id="step" disabled>执行下一步</button><button id="finish" class="primary" disabled>运行至停止</button><button id="pause" hidden>本步后暂停</button></div><p id="error" role="alert" class="error"></p></article>
+<article><div class="row"><h2>训练监控</h2><select id="columns" aria-label="视图布局"><option value="auto">自动布局</option><option value="one">单列</option><option value="two">双列</option></select></div><details><summary>选择监控视图</summary><div id="view-picker"></div></details><div id="visuals" class="visuals"></div></article>
+<article id="consents" hidden><h2>工具授权请求</h2><div id="requests"></div></article><article><h2>任务对话</h2><form id="chat" class="chat"><input id="message" aria-label="任务消息" maxlength="1000" placeholder="输入此任务的请求"><button>发送</button></form><p id="chat-note" class="muted" role="status"></p></article></div>
+<article class="log-card"><h2>Agent 决策日志</h2><p class="muted">当前任务 · 按执行时间排列</p><div id="act-log" tabindex="0" role="log" aria-label="决策与执行记录"></div><p id="monitor-error" class="error" role="status"></p></article></div></section>
+<section data-panel="evidence" hidden><div class="heading"><div><h1>实验与证据</h1><p class="context">尚未选择运行</p></div></div><article><h2>实验对照</h2><div id="metrics" class="metrics"></div><p id="metric-empty" class="muted">打开有配对结果的运行即可查看指标。</p></article><article><h2>证据时间线</h2><div id="events">尚未打开任务</div></article></section>
+<section data-panel="reports" hidden><div class="heading"><div><h1>实验报告</h1><p class="context">尚未选择运行</p></div></div><article><h2>阶段简报</h2><div id="brief-report" class="report-text">打开运行后可查看逐轮观察和当前结论。</div><div id="downloads" class="actions" hidden><button id="full" class="primary">生成完整报告</button><a id="report" class="link">下载文本报告</a><button id="export">导出证据 JSON</button><a id="source" class="link" hidden>原始 CSV</a></div><pre id="full-report" hidden></pre></article></section>
+<section data-panel="settings" hidden><div class="heading"><div><h1>模型与工具</h1><p>为预设阶段选择模型，查看 Harness 提供的工具与扩展接口。</p></div></div><article><h2>模型连接草案</h2><form id="connection-form"><div class="pair"><label>连接名称<input name="provider" required maxlength="64" placeholder="例如 OpenAI"></label><label>API 协议<select name="protocol"><option>OpenAI Compatible</option><option>Anthropic Messages</option><option>Gemini</option></select></label></div><label>凭据环境变量名<input name="credential_ref" required pattern="[A-Za-z_][A-Za-z_0-9]*" placeholder="OPENAI_API_KEY"></label><button>保存连接草案</button></form><p id="connection-note" class="muted" role="status"></p><div id="connections"></div></article><article><div class="row"><h2>阶段模型映射</h2><span class="muted">浏览器配置草案</span></div><p class="muted">仅保存模型名称与凭据环境变量名。现有参考实验使用本地策略。</p><form id="routing"><div class="route-fields" id="role-fields"></div><div class="actions"><button>保存配置草案</button></div></form><p id="route-note" role="status" class="muted"></p></article>
+
+<article><h2>工具与 Skills</h2><p id="allowed-tools" class="muted"></p><div id="tools-list"></div></article><details class="contract"><summary>查看预留接口</summary><div id="ports"></div></details></section>
+</main></div>
+<dialog id="brief-editor"><form id="brief-form"><div class="row"><h2>项目任务书</h2><button type="button" data-close="brief-editor">关闭</button></div>
+<label>项目名称<input name="name" required maxlength="120" placeholder="例如：图文检索编码器复验"></label>
+<label>开放问题<textarea name="question" required maxlength="4000" rows="2" placeholder="希望诊断什么现象，或改进哪项性能？"></textarea></label>
+<div class="pair"><label>仓库与版本<input name="repo" placeholder="本地路径或仓库 URL、分支或提交"></label><label>数据与版本<input name="data" placeholder="数据位置、版本或划分"></label></div>
+<label>成功标准与复验方法<textarea name="criteria" rows="2" placeholder="什么证据足以回答问题？"></textarea></label>
+<div class="pair"><label>运行环境<input name="environment" placeholder="本机、远程或 Colab"></label><label>预算与停止条件<input name="budget" placeholder="时间、费用或动作上限"></label></div>
+<label>授权范围<input name="scope" placeholder="允许读取、执行或共享的内容"></label>
+<p class="muted">保存后可继续编辑。仓库读取、数据接入和通用执行器待接入。</p><p id="brief-error" class="error"></p><div class="actions"><button class="primary">保存任务书草稿</button></div></form></dialog>
+<dialog id="editor"><form id="spec"><div class="row"><h2>新建参考实验</h2><button id="close" type="button">关闭</button></div>
 <label for="mode">数据来源</label><select id="mode"><option value="paired">导入我的分割结果</option><option value="replay">建筑分割 · 历史回放</option><option value="diagnosis">街景 · 逐图诊断</option><option value="fixture">类别映射 · 合成故障</option></select>
 <div id="importBox"><label for="file">配对结果 CSV</label><input id="file" type="file" accept=".csv,text/csv" required>
 <p class="muted">每个种子各填一行 baseline 和 candidate，四类 IoU 均填 0–1。<a href="/api/paired-template.csv" download="visionlab-template.csv">下载示例模板</a></p></div>
@@ -41,188 +50,4 @@ dialog{width:min(520px,94vw);max-height:90vh;color:var(--ink)}dialog::backdrop{b
 <label for="budget">最多执行动作数</label><input id="budget" required type="number" min="1" max="50" value="2">
 <p class="muted">按以上字段确定执行条件，原文随任务保存。确认后冻结数据和判据。</p><p id="formError" class="error" role="alert"></p>
 <div class="actions"><button class="primary" id="create">确认并创建</button></div></form></dialog>
-<script>
-const $ = id => document.getElementById(id);
-const token='__TOKEN__';
-const modes = {paired:'导入的配对结果', replay:'历史回放', diagnosis:'街景逐图诊断', fixture:'合成映射故障'};
-const names = {screen:'跨种子反例筛选', pixels:'逐图混淆计数', compare:'配对指标复算', factorial:'双因素对照', verify:'独立进程复算', inspect:'检查混淆矩阵', repair:'修正类别映射', reverse:'反向复现故障'};
-const defaults = {paired:'判断候选配置能否替换基线', replay:'复核 8/8 配置是否满足天空限降条件', diagnosis:'定位稳定退步样本的类别', fixture:'诊断合成类别映射故障'};
-let current = null, busy = false, stop = false, nextAfter = null, navigation = 0, loading = false;
-function el(tag, text, cls) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  if (cls) node.className = cls;
-  return node;
-}
-async function api(path, data, extraHeaders={}) {
-  const options = data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-VisionLab':token,...extraHeaders}, body:JSON.stringify(data)};
-  const response = await fetch('/api/tasks' + path, options);
-  if (!response.ok) {
-    const detail = (await response.json().catch(() => ({}))).detail;
-    throw Error(typeof detail === 'string' ? detail : '请求失败（' + response.status + '）');
-  }
-  return response.json();
-}
-function controls() {
-  for (const id of ['step','finish']) $(id).disabled = busy || !current?.options.length;
-  $('new').disabled = busy;
-  $('create').disabled = busy;
-  for (const button of $('history').querySelectorAll('button')) {
-    button.disabled = busy;
-    button.setAttribute('aria-current', String(button.dataset.task === current?.skill.task));
-  }
-}
-function metricTable(result) {
-  const table = el('table',''), head = table.createTHead().insertRow();
-  for (const label of ['指标','基线','候选','变化（百分点）']) head.append(el('th',label));
-  for (const [key,label] of [['building','建筑 IoU'],['sky','天空 IoU'],['miou','四类 mIoU']]) {
-    const m = result.metrics[key], row = table.insertRow();
-    row.append(el('th',label),el('td',(100*m.baseline).toFixed(2)+'%'),el('td',(100*m.candidate).toFixed(2)+'%'),
-      el('td',(m.delta >= 0 ? '+' : '')+(100*m.delta).toFixed(2),m.delta < 0 ? 'negative' : ''));
-  }
-  return table;
-}
-function render(view) {
-  current = view;
-  const s = view.skill, spec = s.limits, resource = '/api/tasks/' + encodeURIComponent(s.task);
-  $('meta').textContent = modes[spec.mode] + ' · 版本 ' + s.version + ' · 剩余 ' + s.remaining + ' / ' + spec.max_actions + ' 次动作';
-  $('title').textContent = spec.request;
-  $('status').textContent = view.decision + (view.options.length ? ' · 下一步：' + names[view.options[0]] : '');
-  const paired = ['paired','replay'].includes(spec.mode);
-  $('note').textContent = paired ? (spec.objective === 'building' ? '建筑 IoU' : '四类 mIoU') + ' 均值须提升；天空限降 '+spec.max_drop_pp+' 个百分点，按'+(spec.criterion==='each'?'每个种子':'配对均值')+'判定。' : '';
-  $('metrics').replaceChildren();
-  $('events').replaceChildren();
-  for (const event of view.timeline) {
-    const block = el('section','','line');
-    block.append(el('h3',event.ordinal+' · '+names[event.action]),el('p',event.hypothesis),el('p','事前预测 · '+event.prediction),el('p',event.reflection));
-    const details = el('details','');
-    details.append(el('summary','查看原始证据'),el('pre',JSON.stringify(event.result,null,2)));
-    block.append(details);
-    $('events').append(block);
-    if (event.action === 'compare') {
-      $('metrics').append(metricTable(event.result));
-      const differences = event.result.metrics.sky.by_seed;
-      const index = differences.indexOf(Math.min(...differences));
-      $('metrics').append(el('p','天空变化最小的种子 '+event.result.seeds[index]+'：'+(100*differences[index]).toFixed(2)+' 个百分点。','muted'));
-    }
-  }
-  if (!view.timeline.length) $('events').textContent = '任务已保存，等待执行第一项检查。';
-  $('downloads').hidden = false;
-  $('source').hidden = spec.mode !== 'paired';
-  $('source').href = resource + '/source.csv?version=' + s.version;
-  $('source').download = 'source-' + s.task + '.csv';
-  $('report').href = resource + '/report?version=' + s.version + '&completed=' + view.timeline.length;
-  $('report').download = 'report-' + s.task + '.txt';
-  controls();
-}
-function clearView() {
-  current = null;
-  $('title').textContent = '选择或创建研究任务';
-  $('status').textContent = '导入基线和候选配置的分割指标，或打开内置实验。';
-  for (const id of ['meta','note','metrics','events']) $(id).replaceChildren();
-  $('downloads').hidden = true;
-  controls();
-}
-async function catalog(reset=true) {
-  try {
-    const page = await api('?after='+encodeURIComponent(reset ? '' : nextAfter));
-    if (reset) $('history').replaceChildren();
-    for (const item of page.items) {
-      const button = el('button','','entry');
-      button.dataset.task = item.task;
-      button.append(el('strong',item.request),el('small',modes[item.mode]+' · '+item.task.slice(0,8)));
-      button.onclick = () => openTask(item.task);
-      $('history').append(button);
-    }
-    if (!$('history').children.length) $('history').append(el('p','暂无已保存任务','muted'));
-    nextAfter = page.next_after;
-    $('more').hidden = !nextAfter;
-    $('catalogError').textContent = '';
-    controls();
-  } catch (e) { $('catalogError').textContent = e.message; }
-}
-$('more').onclick = async () => { $('more').disabled = true; await catalog(false); $('more').disabled = false; };
-function setLocation(task) {
-  const hash = '#' + encodeURIComponent(task);
-  if (location.hash !== hash) history.pushState(null,'',hash);
-}
-async function openTask(task, push=true) {
-  const generation = ++navigation;
-  clearView();
-  loading = true; busy = true; controls(); $('error').textContent = '';
-  try {
-    const view = await api('/'+encodeURIComponent(task));
-    if (generation === navigation) {
-      render(view);
-      if (push) setLocation(task);
-    }
-  } catch (e) { if (generation === navigation) $('error').textContent = e.message; }
-  finally { if (generation === navigation) { busy=false; loading=false; controls(); } }
-}
-function resume() {
-  stop = true;
-  if (busy && !loading) return;
-  try {
-    const task = decodeURIComponent(location.hash.slice(1));
-    if (task) openTask(task,false);
-    else { ++navigation; busy=false; loading=false; clearView(); }
-  } catch { $('error').textContent = '任务地址无效'; }
-}
-window.addEventListener('hashchange',resume);
-let creationKey = crypto.randomUUID();
-$('spec').oninput = () => { creationKey = crypto.randomUUID(); };
-$('new').onclick = () => { creationKey = crypto.randomUUID(); $('formError').textContent=''; $('editor').showModal(); };
-$('close').onclick = () => $('editor').close();
-function modeFields() {
-  const mode = $('mode').value;
-  $('importBox').hidden = mode !== 'paired';
-  $('file').required = mode === 'paired';
-  $('controls').hidden = !['paired','replay'].includes(mode);
-  $('drop').disabled = $('controls').hidden;
-  $('budget').value = ['paired','diagnosis'].includes(mode) ? 2 : 3;
-  if (!$('request').value.trim() || Object.values(defaults).includes($('request').value)) $('request').value = defaults[mode];
-}
-$('mode').onchange = modeFields;
-modeFields();
-$('spec').onsubmit = async e => {
-  e.preventDefault();
-  if (busy) return;
-  busy=true; controls(); $('formError').textContent='';
-  try {
-    const mode=$('mode').value;
-    const body={mode,request:$('request').value.trim(),objective:$('objective').value,criterion:$('criterion').value,max_drop_pp:Number($('drop').value),max_actions:Number($('budget').value)};
-    if (mode==='paired') {
-      const file=$('file').files[0];
-      if (!file || file.size > 512*1024) throw Error('请选择不超过 512 KiB 的 UTF-8 CSV');
-      body.source_csv = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
-    }
-    const view=await api('',body,{'Idempotency-Key':creationKey});
-    setLocation(view.skill.task); render(view);
-    $('error').textContent=''; $('editor').close();
-    await catalog();
-  } catch (err) { $('formError').textContent=err.message; }
-  finally { busy=false; controls(); }
-};
-async function advance(all) {
-  if (busy || !current?.options.length) return;
-  const task=current.skill.task, hash=location.hash;
-  busy=true; stop=false; controls();
-  $('pause').hidden=!all; $('error').textContent='';
-  try {
-    do {
-      const view=await api('/'+encodeURIComponent(task)+'/advance',{version:current.skill.version,completed:current.timeline.length});
-      render(view);
-    } while (all && !stop && current.options.length && hash===location.hash);
-  } catch (e) { $('error').textContent=e.message; }
-  finally { busy=false; $('pause').hidden=true; controls(); if (hash!==location.hash) resume(); }
-}
-$('step').onclick=()=>advance(false);
-$('finish').onclick=()=>advance(true);
-$('pause').onclick=()=>{stop=true; $('pause').hidden=true;};
-$('export').onclick=()=>{
-  const a=el('a',''); a.href=URL.createObjectURL(new Blob([JSON.stringify(current,null,2)],{type:'application/json'}));
-  a.download='research-'+current.skill.task+'.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-};
-catalog();
-resume();
-</script></body></html>
+</body></html>

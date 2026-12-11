@@ -1,5 +1,6 @@
 """VisionLab metric writer. No network calls, no model dependency."""
 
+from contextlib import closing
 import math, os, re, sqlite3, time
 from pathlib import Path
 
@@ -12,6 +13,11 @@ def connect():
         """CREATE TABLE IF NOT EXISTS observations(
         run TEXT,step INTEGER,total INTEGER,loss REAL,val_miou REAL,ts REAL,unit TEXT,val_loss REAL,
         PRIMARY KEY(run,step))"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS visual_frames(
+        run TEXT, name TEXT, step INTEGER, ts REAL, mime TEXT, image BLOB,
+        PRIMARY KEY(run,name))"""
     )
     return db
 
@@ -107,6 +113,38 @@ def log_epoch(run, epoch, epochs, train_loss, val_loss=None, *, every=1, val_mio
     return log(
         run, epoch, epochs, train_loss, val_miou, unit="epoch", val_loss=val_loss
     )
+
+
+def log_visual(run, name, step, image):
+    """Publish the latest PNG or JPEG frame for a named view in this run."""
+    if not isinstance(run, str) or not re.fullmatch(r"[\w.-]{1,80}", run):
+        raise ValueError("Invalid run ID")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+        raise ValueError("Expected a view name of 1 to 120 characters")
+    if type(step) != int or not 0 <= step <= 10**9:
+        raise ValueError("Invalid step")
+    if not isinstance(image, bytes) or not 0 < len(image) <= 8 * 1024**2:
+        raise ValueError("Expected PNG or JPEG bytes up to 8 MiB")
+    if image.startswith(bytes.fromhex("89504e470d0a1a0a")):
+        mime = "image/png"
+    elif image.startswith(bytes.fromhex("ffd8ff")):
+        mime = "image/jpeg"
+    else:
+        raise ValueError("Expected PNG or JPEG bytes")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute(
+            "SELECT step, image FROM visual_frames WHERE run=? AND name=?", (run, name)
+        ).fetchone()
+        if old and step <= old["step"]:
+            if step == old["step"] and image != old["image"]:
+                raise ValueError("Conflicting frame at the same step")
+            return False
+        db.execute(
+            "INSERT OR REPLACE INTO visual_frames VALUES(?,?,?,?,?,?)",
+            (run, name, step, time.time(), mime, image),
+        )
+    return True
 
 
 def keras_callback(run, every=1):

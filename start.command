@@ -21,5 +21,10 @@ if [[ ! -f "$stamp" || "$(<"$stamp")" != "$requirements_hash" ]]; then
   .venv/bin/python -m pip install -r requirements.txt
   print -r -- "$requirements_hash" > "$stamp"
 fi
-print '服务启动后，在浏览器打开 http://127.0.0.1:8765/ 。按 Ctrl+C 停止。'
-exec .venv/bin/python -m visionlab serve
+port=${VL_PORT:-8765}
+print "研究工作台地址 http://127.0.0.1:${port}/ 。按 Ctrl+C 停止。"
+args=(serve --port "$port")
+if [[ ${VL_NO_BROWSER:-0} != 1 ]]; then
+  args+=(--open-browser)
+fi
+exec .venv/bin/python -m visionlab "${args[@]}"

@@ -3,6 +3,8 @@
 import csv, json, secrets, uuid
 from pydantic import Field
 from sqlalchemy import select
+from fastapi.staticfiles import StaticFiles
+from .workbench import router as workbench_router
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import (
     HTMLResponse,
@@ -46,6 +48,9 @@ def create_app(engine=None):
     def guard(key):
         if not secrets.compare_digest(key, token):
             raise HTTPException(403, "Invalid workbench token")
+
+    app.mount("/assets", StaticFiles(directory=ROOT / "web/assets"), name="assets")
+    app.include_router(workbench_router(db, guard))
 
     @app.get("/", response_class=HTMLResponse)
     def home():
