@@ -1,15 +1,42 @@
 # 本地研究工作台接口
 
-双击仓库根目录的 `start.command`，浏览器将打开 `http://127.0.0.1:8765/`。设置 `VL_PORT` 可指定其他端口，`VL_NO_BROWSER=1` 可只启动服务。通用项目任务书、模型连接草案和阶段映射保存在当前浏览器的本站存储中。参考实验、执行记录和报告使用本机任务数据库。
+双击仓库根目录的 `start.command`，浏览器将打开 `http://127.0.0.1:8765/`。设置 `VL_PORT` 可指定其他端口，`VL_NO_BROWSER=1` 可只启动服务。通用任务书、参考实验、原始 CSV、对话、连接元数据和阶段映射保存在所选的 SQLite 或 MySQL 主库。云数据库版使用 `start-cloud-sql.command`，默认端口为 8766。macOS 钥匙串或服务进程负责保管密钥。
 
-## 前后端接入
+## 研究与模型服务
+
+以下路径均以 `/api/research` 开头。读取和写入都需要当前工作台的 `X-VisionLab` 头。服务仅供单用户在回环地址运行。本机其他进程也可能访问该服务，工作台令牌不能替代操作系统的用户隔离。
+
+| 方法与路径 | 行为 |
+|---|---|
+| `GET /`（省略尾部斜杠） | 返回当前研究和实验，按更新时间降序排列，排除原始 CSV。 |
+| `POST /studies`、`POST /experiments` | 新记录传入唯一 ID 和版本 0。编辑时传入当前版本，过期时返回 409。后端按原始输入重算，保留快照和原文摘要。 |
+| `GET /items/{id}/history` | 返回当前记录、版本快照和相应对话。 |
+| `GET /items/{id}/{version}/source` | 按版本读取原始 CSV，包括 BOM 与换行。 |
+| `GET /models`、`POST /models` | 查询或更新连接配置。新密钥只用单独的 `X-Model-Key` 请求头提交，接口不返回密钥。 |
+| `POST /models/routes` | 选择默认连接与各阶段覆盖项。 |
+| `POST /models/{id}/test`、`POST /models/{id}/remove` | 前者发送固定短消息，不附研究内容。后者移除本机连接与密钥，不会撤销供应商的密钥。 |
+| `POST /items/{id}/messages` | 请求包含消息 ID、文本、阶段、记录版本、路由摘要和附带内容选项。成功后保存回复、模型及供应商返回的用量。相同消息 ID 的同一次成功请求返回已存结果。 |
+
+### 凭据与传输
+
+新建连接时，前端根据 Base URL 和协议生成完整地址并显示预览。Chat Completions 和 Responses 分别追加 `/chat/completions` 和 `/responses`，Anthropic 和 Gemini 分别使用 `/v1/messages` 和 `/v1beta/models/{model}:generateContent`，已有版本前缀会保留。手动模式直接使用完整地址。两种方式向 `POST /models` 提交的 `url` 都是最终地址。已有连接的地址只读，不重新拼接。
+
+macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model API`，账户标识由连接 ID、协议和完整地址计算。钥匙串不可用或用户拒绝时给出错误，不回退到文件。临时密钥只在当前进程内保留。切换保存方式时需要重新输入密钥。连接配置内不可放置密钥。重新安装或迁移前先确认可以从供应商处管理原密钥。系统可能对当前 Python 解释器提示访问授权。
+
+测试和发消息才会调用服务商。后端使用 HTTPS，不跟随转向。消息默认带本条问题、记录名、问题描述、指标定义与验收说明。选中附带证据时，发送实验实测结果、分组信息与观察，研究项目最多带最近三份关联实验。选中历史时发送本版本最近四轮对话。原始 CSV、文档路径和凭据不会被附到提示词。自由文本和记录名称按原文发送，请避免写入敏感信息。预算字段目前只做登记。
+
+### 通用验收
+
+服务端采用十进制数计算算术均值和原单位差值。整表按所有记录求均值。两组对比只纳入选择的两组，按各自样本量计算均值。变化量为对照减基线，逐条检查变化量必须配对。绝对值判据作用于对照组。上下限包含边界，未设阈值的指标只记录。无数值列时仍可保存原始证据。对话与原始数据版本关联，模型回复不会直接调用工具、启动训练或改写判据。
+
+## 专用工具与预留接口
 
 | 入口 | 使用方式 |
 | --- | --- |
 | 任务、证据与报告 | 沿用 `/api/tasks` 的创建、任务快照、推进、源文件与报告接口。报告读取可携带 `version`、`completed` 锁定检查点。 |
 | 决策日志 | `GET /api/tasks/{task}/decisions?version=1&after=0` 按 ID 递增返回本任务本版本的事件。使用最后一个 ID 继续查询。 |
 | 训练视图 | `GET /api/tasks/{task}/visuals?version=1` 返回可并列展示的视图。曲线含标题和按步排列的训练损失、验证损失，图像含标题、步数和取帧 URL。 |
-| 预留能力目录 | `GET /api/workbench/interfaces` 返回操作名、用途、输入输出字段、可用性、方法和路径。对应界面在「模型与工具 → 查看预留接口」。 |
+| 预留能力目录 | `GET /api/workbench/interfaces` 返回操作名、用途、输入输出字段、可用性、方法和路径。对应界面在「模型与密钥 → 查看预留接口」。 |
 | 调用预留操作 | 前端通过 `workspaceAPI.invoke(operation, payload)` 向目录公布的同源路径发送 JSON，并附工作台会话的 `X-VisionLab` 请求头。未实现的操作返回 HTTP 501。 |
 
 ## 监控数据
@@ -20,4 +47,38 @@
 
 接入授权服务时，`tools.requests` 接受任务和版本，返回 `requests` 数组。每项提供 `id`、`operation`、`purpose`、`scope`，注册请求另带 `source` 和 `revision`。面板仅在有待处理请求时显示。检索与注册分别使用 `tools.search` 和 `tools.register`，用户决定与请求 ID 绑定。提供方应校验请求归属、范围、有效期并按请求 ID 幂等处理。
 
-模型连接草案包含连接名称、API 协议和凭据环境变量名，每个预设阶段可以选择不同连接与模型标识。运行时能力检查、授权检索、子 Agent 委派、算力调度和策略评估等接入后，再将相应操作的可用性置为真。
+通用研究服务已通过独立路径支持按阶段对话。预留操作仍用于后续的自主执行、工具授权和模型能力检查，须在实际提供方接入后才标为可用。
+
+## 通用研究项目的运行与主 Agent
+
+所有接口都使用工作台令牌。研究版本变化会使旧关联失效。默认运行编号为 `<item>.v<revision>`。手动关联会保留原始数据。采集器默认库为 `visionlab/metrics.sqlite3`，由 `VL_DB` 覆盖。可用 `VL_LEGACY_DB` 指向旧版大屏数据库，默认查找相邻作品集中的 `projects/visionlab/monitor/metrics.sqlite3`。旧库只读。Cloud SQL 保存关联和对话，实时采样及开发包仍在运行工作台的机器上。
+
+| 接口 | 约定 |
+|---|---|
+| `GET /items/{id}/monitor?revision=N` | 已选运行、可选运行、曲线、最佳验证步、帧索引、最近 80 条运行事件、专用任务决策和本版模型账本 |
+| `POST /items/{id}/monitor` | 传入 revision、source、run。允许当前版本默认编号和已存在的运行 |
+| `GET /items/{id}/monitor/frame` | 校验 revision、source、run、name、step 后取图 |
+| `GET /items/{id}/monitor/artifact` | 按 revision 与 artifact 下载当前运行登记的开发包或调参报告 |
+| `GET /runtime` 和 `POST /runtime/instances` | 前者返回运行策略与区域，后者只读列出匹配的运行中实例。列表不验证 IAP 和依赖 |
+| `POST /items/{id}/run` | 两种模式均需 revision、mode、project、vm、zone、authorize_upload。minutes 默认 30，可选 optimize。zxing 使用云端 CPU 且不接收数据路径。screw 使用单 T4，另需 data，可选 weights。202 表示登记成功，结果以事件为准 |
+| `POST /items/{id}/messages` | stage 选 main 时由主模型决定答复或生成委派。max_calls 可为 1、3、4。跨连接需显式 share_routes。include_monitor 附带最近十条采样、最佳验证步、近期进度与开发对照，不含图像 |
+
+委派只允许已登记的专家。每个任务带具体问题和分派理由。专家独立接收上下文，主 Agent 汇总，不会执行生成的代码。角色技能、输出约束和版本在 `visionlab/team.py` 中维护。服务端每次调用前复核项目版本和路由摘要，调用开始即登记，失败也保留已返回的用量。不自动重试。主路由摘要覆盖全部阶段，专家角色可共用同一个连接。DeepSeek 官方 Flash 对话使用关闭思考的短回复设置，避免短任务耗尽输出额度。其他已配置连接需在发送前明确允许共享。
+
+操作目录中 `agent.delegate`、`agent.message`、`runtime.submit`、`costs.ledger` 已接通。请求使用上述对应接口的字段并额外传入 item，委派入口仅接受 main。调用次数和远端命令时长为硬限制。自然语言预算、实时云账单金额以及闲置实例计费不会由系统强制控制。
+
+## v0.3 自主研究接口
+
+以下路径均相对于 `/api/research`，需工作台会话请求头 `X-VisionLab`。当前执行器只支持 ZXing 合成读码。示例属于只读记录，不能提交控制命令。
+
+| 请求 | 行为 |
+|---|---|
+| `GET /loop-examples/{name}` | 用 `first-run` 或 `confirmed` 读取失败运行或冻结复验，后者包含五组复验汇总。路径尾部追加 `/report` 获取 Markdown |
+| `POST /items/{item}/loops` | 提交版本化委托，返回 202。使用 32 位小写十六进制 id 和明确授权的 project、zone、vm、revision、authorize_upload。相同项目与参数重发同一 id 只返回原运行 |
+| `GET /items/{item}/loops` | 按创建时间倒序列出项目运行 |
+| `GET /items/{item}/loops/{job}` | 获取状态、序列号、预算、待执行计划、逐步证据和提交记录。路径尾部追加 `/report` 获取 Markdown |
+| `POST /items/{item}/loops/{job}/control` | 提交当前 seq 和 action，可选 approve、pause、resume、recover、rules、cancel。过期序列或不兼容状态返回 409 |
+
+`mode` 可选 auto、step。默认 `planner=rules` 禁止携带模型权限。选择 main 或 team 时必须提交当前主路由摘要 route、授权 share_summary 和 1 至 8 次调用预算 max_calls。team 仅允许同连接专家，不能沿用一般对话中的跨连接授权。每次研究决策最多四跳。
+
+总时限 minutes 为 1 至 30 分钟，动作上限 max_steps 为 3 至 8，包含基线和复验。gain、max_lost、max_p95_ms 分别约束净增读对数、新增失败数及可选延迟上限。patience 控制连续未安全改善时的停止点。模型不能修改这些门槛。已发出但结果未知的步骤仅允许取回证据或取消后续动作。详见[验收记录](v0.3.md)。

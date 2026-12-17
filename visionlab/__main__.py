@@ -51,7 +51,35 @@ def main():
     d = sub.add_parser("draft")
     d.add_argument("text")
     d.add_argument("--online-routes", required=True)
+    from . import gce
+    import subprocess
+
+    gpu = sub.add_parser("gce", help="GCE GPU 配额检查与工业视觉开发实验")
+    action = gpu.add_mutually_exclusive_group()
+    action.add_argument("--prepare", action="store_true", help="仅在本地准备离线开发包")
+    action.add_argument(
+        "--run-on", metavar="VM", help="通过 IAP 上传开发包并在现有专用实例串行运行"
+    )
+    action.add_argument("--instances", action="store_true", help="只读检查已配置区域的专用实例")
+    action.add_argument("--collect", metavar="JOB", help="断线后仅取回已完成的云端作业")
+    gpu.add_argument("--zxing", action="store_true", help="在指定 GCE 实例的 CPU 运行 ZXing")
+    gpu.add_argument("--zone", choices=gce.ZONES, default=gce.ZONES[0])
+    gpu.add_argument(
+        "--optimize", action="store_true", help="开发集调参、消融、独立复算"
+    )
+    gpu.add_argument("--run-id", help="工作台显示的运行编号")
+    gpu.add_argument("--minutes", type=int, help="远端命令时限 1–180 分钟，不会关闭 VM")
+    gpu.add_argument("--data", type=Path, help="MVTec AD 的 screw 目录")
+    gpu.add_argument(
+        "--weights", type=Path, default=Path.home() / ".cache/torch/hub/checkpoints"
+    )
     args = p.parse_args()
+    if args.cmd == "gce":
+        try:
+            print(json.dumps(gce.command(args), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            p.error(str(exc))
+        return
     if args.cmd == "serve":
         import uvicorn
 

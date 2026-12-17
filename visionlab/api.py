@@ -1,10 +1,12 @@
-"""Local-only workbench. No external model dispatch or arbitrary commands over HTTP."""
+"""Loopback workbench. Project model calls require explicit authenticated requests."""
 
 import csv, json, secrets, uuid
+from contextlib import asynccontextmanager
 from pydantic import Field
 from sqlalchemy import select
 from fastapi.staticfiles import StaticFiles
 from .workbench import router as workbench_router
+from .research import router as research_router
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import (
     HTMLResponse,
@@ -36,11 +38,20 @@ class NewTask(Spec):
     source_csv: str | None = Field(default=None, max_length=MAX_BYTES)
 
 
-def create_app(engine=None):
+def create_app(engine=None, *, model_transport=None, secret_store=None):
     db = engine if engine is not None else connect()
     import_history(db)
     token = secrets.token_urlsafe(32)
-    app = FastAPI(docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            if engine is None:
+                db.dispose()
+
+    app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
     )
@@ -50,12 +61,17 @@ def create_app(engine=None):
             raise HTTPException(403, "Invalid workbench token")
 
     app.mount("/assets", StaticFiles(directory=ROOT / "web/assets"), name="assets")
-    app.include_router(workbench_router(db, guard))
+    operations = {}
+    app.include_router(research_router(db, guard, model_transport, secret_store, operations))
+    app.include_router(workbench_router(db, guard, operations))
 
     @app.get("/", response_class=HTMLResponse)
     def home():
+        label = "本地 SQLite"
+        if db.dialect.name == "mysql":
+            label = "Cloud SQL" if db.get_execution_options().get("visionlab_cloud") else "MySQL"
         return HTMLResponse(
-            (ROOT / "web/index.html").read_text().replace("__TOKEN__", token),
+            (ROOT / "web/index.html").read_text().replace("__TOKEN__", token).replace("__DATABASE__", label),
             headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
         )
 

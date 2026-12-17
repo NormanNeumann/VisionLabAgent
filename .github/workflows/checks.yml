@@ -27,4 +27,5 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           VL_TEST_MYSQL: mysql+pymysql://root:ephemeral-test-only@127.0.0.1:3306/visionlab_test
+      - run: node --test tests/*.test.cjs
       - run: python -m scripts.benchmark

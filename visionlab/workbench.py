@@ -6,11 +6,12 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, BackgroundTasks
 from fastapi.responses import Response
 from sqlalchemy import select
 
-from .store import act_events, tasks
+from .metrics import compare
+from .store import act_events, history, tasks
 
 
 # Names identify provider operations. Inputs and outputs are field names for integration.
@@ -27,8 +28,8 @@ PORTS = {
     ),
     "runtime.submit": (
         "提交研究委托",
-        "task, version, environment, budget",
-        "run, checkpoint",
+        "item, revision, mode, project, vm, zone, minutes, authorize_upload, optimize, data?, weights?",
+        "run",
     ),
     "runtime.control": (
         "暂停、恢复及取消作业",
@@ -37,13 +38,13 @@ PORTS = {
     ),
     "agent.delegate": (
         "子 Agent 委派与汇合",
-        "run, hypothesis, scope, budget",
-        "delegation, evidence",
+        "item, id, revision, stage=main, text, route, max_calls",
+        "calls, reply",
     ),
     "agent.message": (
         "研究任务对话",
-        "task, version, message",
-        "intent, reply, report_snapshot",
+        "item, id, revision, stage, text, route",
+        "calls, reply",
     ),
     "models.connect": (
         "模型连接与能力检查",
@@ -86,7 +87,7 @@ PORTS = {
         "runs, filters, artifact_refs",
         "comparison, views",
     ),
-    "costs.ledger": ("费用和算力账本", "run, reservations, usage", "ledger, remaining"),
+    "costs.ledger": ("调用与算力账本", "item, revision", "calls, events"),
     "policy.evaluate": (
         "研究决策训练与评估",
         "authorized_projects, policy_version, holdout",
@@ -111,8 +112,25 @@ def has_table(conn, name):
     ).fetchone()
 
 
-def router(engine, guard):
+def router(engine, guard, operations=None):
+    from .assistant import Question
+    from .jobs import Job
+    from pydantic import ValidationError
+
+    operations = operations or {}
     api = APIRouter()
+
+    @api.get("/api/workbench/reference")
+    def reference():
+        """Read the public segmentation example without creating a user task."""
+        with engine.connect() as db:
+            return {
+                "comparison": compare(db),
+                "training": [
+                    [row["seed"], row["arm"], row["step"], row["mean_l1"]]
+                    for row in history(db, "training")
+                ],
+            }
 
     @api.get("/api/workbench/interfaces")
     def interfaces():
@@ -121,7 +139,7 @@ def router(engine, guard):
                 label=v[0],
                 inputs=v[1],
                 outputs=v[2],
-                available=False,
+                available=key in operations,
                 method="POST",
                 url="/api/workbench/operations/" + key,
             )
@@ -129,11 +147,35 @@ def router(engine, guard):
         }
 
     @api.post("/api/workbench/operations/{operation}")
-    def reserved(operation: str, payload: dict, x_visionlab: str = Header(default="")):
+    def reserved(
+        operation: str,
+        payload: dict,
+        background: BackgroundTasks,
+        x_visionlab: str = Header(default=""),
+    ):
         guard(x_visionlab)
         if operation not in PORTS:
             raise HTTPException(404, "未知接口")
-        raise HTTPException(501, PORTS[operation][0] + "尚未接入")
+        if operation not in operations:
+            raise HTTPException(501, PORTS[operation][0] + "尚未接入")
+        item = payload.pop("item", None)
+        if not isinstance(item, str) or not item:
+            raise HTTPException(422, "请指定研究或实验编号")
+        try:
+            invoke = operations[operation]
+            if operation == "runtime.submit":
+                return invoke(item, Job.model_validate(payload), background)
+            if operation == "costs.ledger":
+                if type(payload.get("revision")) is not int:
+                    raise HTTPException(422, "缺少版本号")
+                status = invoke(item, payload["revision"])
+                return {"calls": status["calls"], "events": status["events"]}
+            question = Question.model_validate(payload)
+            if operation == "agent.delegate" and question.stage != "main":
+                raise HTTPException(422, "委派须由主 Agent 发起")
+            return invoke(item, question)
+        except ValidationError:
+            raise HTTPException(422, "请核对研究版本、路由与调用参数") from None
 
     def check_task(task, version):
         with engine.connect() as db:

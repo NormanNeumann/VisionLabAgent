@@ -19,9 +19,13 @@ def workspace(tmp_path):
 def test_reserved_operations(workspace):
     client, headers = workspace
     ports = client.get("/api/workbench/interfaces").json()
-    for port in ports.values():
-        assert port["method"] == "POST" and not port["available"]
-        assert client.post(port["url"], headers=headers, json={}).status_code == 501
+    live = {"agent.message", "agent.delegate", "runtime.submit", "costs.ledger"}
+    assert {k for k, v in ports.items() if v["available"]} == live
+    for key, port in ports.items():
+        assert port["method"] == "POST"
+        assert client.post(port["url"], headers=headers, json={}).status_code == (
+            422 if key in live else 501
+        )
     assert client.post(ports["tools.search"]["url"], json={}).status_code == 403
     assert (
         client.post(

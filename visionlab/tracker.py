@@ -121,7 +121,7 @@ def log_visual(run, name, step, image):
         raise ValueError("Invalid run ID")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
         raise ValueError("Expected a view name of 1 to 120 characters")
-    if type(step) != int or not 0 <= step <= 10**9:
+    if step is not None and (type(step) != int or not 0 <= step <= 10**9):
         raise ValueError("Invalid step")
     if not isinstance(image, bytes) or not 0 < len(image) <= 8 * 1024**2:
         raise ValueError("Expected PNG or JPEG bytes up to 8 MiB")
@@ -136,6 +136,8 @@ def log_visual(run, name, step, image):
         old = db.execute(
             "SELECT step, image FROM visual_frames WHERE run=? AND name=?", (run, name)
         ).fetchone()
+        if step is None:
+            step = old["step"] + 1 if old else 1
         if old and step <= old["step"]:
             if step == old["step"] and image != old["image"]:
                 raise ValueError("Conflicting frame at the same step")
@@ -163,3 +165,27 @@ def keras_callback(run, every=1):
             )
 
     return Monitor()
+
+
+def event(run, title, **details):
+    """Local adapter events use the same run id as samples and visual frames."""
+    import json
+
+    if not re.fullmatch(r"[\w.-]{1,80}", run):
+        raise ValueError("Invalid run ID")
+    with closing(connect()) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS run_events(id INTEGER PRIMARY KEY,run TEXT NOT NULL,payload TEXT NOT NULL)"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS run_event_key ON run_events(run,id)")
+        db.execute(
+            "INSERT INTO run_events(run,payload) VALUES(?,?)",
+            (
+                run,
+                json.dumps(
+                    dict(time=time.time(), title=title, **details),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ),
+            ),
+        )

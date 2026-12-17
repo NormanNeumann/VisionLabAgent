@@ -2,6 +2,7 @@
 # Finder launches .command files in a terminal; keep the database beside the project.
 set -eu
 cd -- "${0:A:h}"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/google-cloud-sdk/bin:$PATH"
 if [[ ! -x .venv/bin/python ]]; then
   for interpreter in python3.13 python3.12 python3.11 python3; do
     if command -v "$interpreter" >/dev/null && "$interpreter" -c 'import sys; sys.exit(not (3,11) <= sys.version_info[:2] <= (3,13))'; then

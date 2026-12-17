@@ -1,53 +1,362 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VisionLab Agent · 研究工作台</title><link rel="stylesheet" href="/assets/base.css"><link rel="stylesheet" href="/assets/workbench.css">
-<script>const token='__TOKEN__';</script>
-<script defer src="/assets/tasks.js"></script><script defer src="/assets/interfaces.js"></script><script defer src="/assets/workbench.js"></script></head>
-<body><div class="shell"><aside class="rail">
-<div class="brand"><span class="brandmark" aria-hidden="true">V</span><b>VisionLab</b></div>
-<div class="navgroup">工作空间</div>
-<nav id="sections" aria-label="工作台导航">
-<button data-page="projects"><i aria-hidden="true">▦</i>我的研究项目</button>
-<button data-page="progress"><i aria-hidden="true">↳</i>研究进展</button>
-<button data-page="evidence"><i aria-hidden="true">◫</i>实验与证据</button>
-<button data-page="reports"><i aria-hidden="true">≡</i>实验报告</button>
-<button data-page="settings"><i aria-hidden="true">⚙</i>模型与工具</button>
-</nav><div class="rail-foot"><span class="dot"></span> 本地工作台</div></aside>
-<main><div class="topbar">个人工作空间 <span>/</span> <b id="crumb">我的研究项目</b></div>
-<section data-panel="projects">
-<div class="heading"><div><h1>我的研究项目</h1><p>从已有仓库、数据和一个开放问题开始。</p></div><button class="primary" id="new">＋ 新建研究项目</button></div>
-<div class="project-board"><div class="row"><h2>项目任务书</h2><span class="muted">保存在当前浏览器</span></div><div id="brief-list"></div></div>
-<article><div class="row"><h2>研究运行</h2><button id="reference">新建参考实验</button></div><nav id="history" aria-label="已保存的任务"></nav><button id="more" hidden>加载更多</button><p id="catalogError" class="error" role="alert"></p></article>
-</section>
-<section data-panel="progress" hidden><div class="heading"><div><h1>研究进展</h1><p>查看实际执行路径、当前判断和下一项检查。</p></div></div>
-<div class="monitor-grid"><div><article><p id="meta" class="muted"></p><h2 id="title">尚未打开运行</h2><p id="status" class="decision" aria-live="polite">从项目列表打开一次研究运行，查看真实进度。</p><p id="note" class="muted"></p>
-<div id="path" class="path" aria-label="只读执行路径"></div>
-<div class="actions"><button id="step" disabled>执行下一步</button><button id="finish" class="primary" disabled>运行至停止</button><button id="pause" hidden>本步后暂停</button></div><p id="error" role="alert" class="error"></p></article>
-<article><div class="row"><h2>训练监控</h2><select id="columns" aria-label="视图布局"><option value="auto">自动布局</option><option value="one">单列</option><option value="two">双列</option></select></div><details><summary>选择监控视图</summary><div id="view-picker"></div></details><div id="visuals" class="visuals"></div></article>
-<article id="consents" hidden><h2>工具授权请求</h2><div id="requests"></div></article><article><h2>任务对话</h2><form id="chat" class="chat"><input id="message" aria-label="任务消息" maxlength="1000" placeholder="输入此任务的请求"><button>发送</button></form><p id="chat-note" class="muted" role="status"></p></article></div>
-<article class="log-card"><h2>Agent 决策日志</h2><p class="muted">当前任务 · 按执行时间排列</p><div id="act-log" tabindex="0" role="log" aria-label="决策与执行记录"></div><p id="monitor-error" class="error" role="status"></p></article></div></section>
-<section data-panel="evidence" hidden><div class="heading"><div><h1>实验与证据</h1><p class="context">尚未选择运行</p></div></div><article><h2>实验对照</h2><div id="metrics" class="metrics"></div><p id="metric-empty" class="muted">打开有配对结果的运行即可查看指标。</p></article><article><h2>证据时间线</h2><div id="events">尚未打开任务</div></article></section>
-<section data-panel="reports" hidden><div class="heading"><div><h1>实验报告</h1><p class="context">尚未选择运行</p></div></div><article><h2>阶段简报</h2><div id="brief-report" class="report-text">打开运行后可查看逐轮观察和当前结论。</div><div id="downloads" class="actions" hidden><button id="full" class="primary">生成完整报告</button><a id="report" class="link">下载文本报告</a><button id="export">导出证据 JSON</button><a id="source" class="link" hidden>原始 CSV</a></div><pre id="full-report" hidden></pre></article></section>
-<section data-panel="settings" hidden><div class="heading"><div><h1>模型与工具</h1><p>为预设阶段选择模型，查看 Harness 提供的工具与扩展接口。</p></div></div><article><h2>模型连接草案</h2><form id="connection-form"><div class="pair"><label>连接名称<input name="provider" required maxlength="64" placeholder="例如 OpenAI"></label><label>API 协议<select name="protocol"><option>OpenAI Compatible</option><option>Anthropic Messages</option><option>Gemini</option></select></label></div><label>凭据环境变量名<input name="credential_ref" required pattern="[A-Za-z_][A-Za-z_0-9]*" placeholder="OPENAI_API_KEY"></label><button>保存连接草案</button></form><p id="connection-note" class="muted" role="status"></p><div id="connections"></div></article><article><div class="row"><h2>阶段模型映射</h2><span class="muted">浏览器配置草案</span></div><p class="muted">仅保存模型名称与凭据环境变量名。现有参考实验使用本地策略。</p><form id="routing"><div class="route-fields" id="role-fields"></div><div class="actions"><button>保存配置草案</button></div></form><p id="route-note" role="status" class="muted"></p></article>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; object-src 'none'">
+  <meta name="visionlab-session" data-token='__TOKEN__'>
+  <meta name="referrer" content="no-referrer">
+  <title>VisionLab · 研究工作台</title>
+  <link rel="stylesheet" href="/assets/base.css">
+  <link rel="stylesheet" href="/assets/workbench.css">
+  <link rel="stylesheet" href="/assets/research.css?v=agent-1">
+  <script defer src="/assets/tasks.js"></script>
+  <script defer src="/assets/interfaces.js?v=loop-3"></script>
+  <script defer src="/assets/studio.js?v=3.1"></script>
+  <script defer src="/assets/measurements.js"></script>
+  <script defer src="/assets/endpoints.js?v=agent-1"></script>
+  <script defer src="/assets/models.js?v=agent-1"></script>
+  <script defer src="/assets/intake.js"></script>
+  <link rel="stylesheet" href="/assets/loop.css">
+  <script defer src="/assets/loop.js?v=3.1"></script>
+  <script defer src="/assets/dashboard.js"></script>
+  <script defer src="/assets/research.js?v=loop-3"></script>
+  <script defer src="/assets/workbench.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <button class="brand" data-home aria-label="VisionLab 首页">
+      <svg viewBox="0 0 38 34" width="36" height="34" aria-hidden="true">
+        <path fill="#3159f6" d="M0 3h10l9 16 9-16h10L21 32h-5z"/>
+        <path fill="#99b6ff" d="M13 3h11.6L19 13z"/>
+        <path fill="#193cc9" d="m10 3 9 16-5 8.8L0 3z"/>
+      </svg>VisionLab
+    </button>
+    <nav id="sections" aria-label="主导航">
+      <button data-page="progress" data-icon="studio">研究工作台</button>
+      <button data-page="projects" data-icon="folder">项目库</button>
+      <button data-page="reports" data-icon="report">实验报告</button>
+      <button data-page="examples" data-icon="layers">示例库</button>
+    </nav>
+    <div class="utilities">
+      <span id="connection" role="status" data-database="__DATABASE__">连接中</span>
+      <button class="model-nav" data-page="settings" data-icon="settings" title="模型与密钥" aria-label="模型与密钥"><span>模型与密钥</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="error" role="alert" class="error"></div>
+  <section data-panel="progress">
+    <div id="welcome" class="library-width">
+      <div class="heading">
+        <h1>研究工作台</h1>
+        <button data-page="examples" data-icon="layers">浏览示例</button>
+      </div>
+      <article class="intake">
+        <div class="intake-title"><span class="spark" data-icon="spark"></span><h2>你想研究或解决什么问题？</h2></div>
+        <form id="idea">
+          <textarea id="idea-text" aria-label="研究问题或工程需求" maxlength="4000" rows="3" placeholder="描述现象、希望验证的假设，或需要改善的业务结果…"></textarea>
+          <div class="row">
+            <button type="button" data-reference data-icon="upload">新建参考实验</button>
+            <button class="primary" data-icon="arrow" data-start>新建研究</button>
+          </div>
+        </form>
+      </article>
+      <article>
+        <div class="row"><h2 data-icon="history">最近更新</h2><button class="quiet" data-page="projects">全部项目 <span data-icon="right"></span></button></div>
+        <div id="recent"></div>
+      </article>
+    </div>
+    <div id="overview" class="library-width" hidden></div>
+    <div id="run-view" hidden>
+    <div class="heading">
+      <div class="heading-text">
+        <div class="title-row"><h1 id="title"></h1><span id="tag" class="tag"></span></div>
+        <div id="meta" class="meta"></div>
+      </div>
+      <div class="actions">
+        <button data-page="reports" data-icon="report">查看报告</button>
+        <button class="primary" data-start data-icon="plus">新建研究</button>
+      </div>
+    </div>
+    <div class="workspace">
+      <div class="canvas">
+        <article id="live" hidden>
+          <div class="row">
+            <h2 data-icon="pulse">实时监控</h2>
+            <select id="columns" aria-label="视图布局"><option value="auto">自动布局</option><option value="one">单列</option><option value="two">双列</option></select>
+          </div>
+          <details><summary>选择监控视图</summary><div id="view-picker"></div></details>
+          <div id="visuals" class="visuals"></div>
+        </article>
+        <article id="preview">
+          <div class="row toolbar">
+            <h2 data-icon="image">分割预览</h2>
+            <div class="actions">
+              <div class="switch" id="display">
+                <button data-mode="split" aria-pressed="true">滑动对比</button>
+                <button data-mode="overlay" aria-pressed="false">叠加</button>
+                <button data-mode="mask" aria-pressed="false">掩码</button>
+              </div>
+              <button id="expand" class="iconbtn" data-icon="expand" aria-label="放大预览" title="放大预览"></button>
+            </div>
+          </div>
+          <div class="scene" id="scene" data-mode="split">
+            <div class="photo"></div><div class="mask"></div>
+            <span class="image-label left">原始图像</span>
+            <span class="image-label right" id="mask-label">预测叠加</span>
+            <div class="handle"><span data-icon="arrows"></span></div>
+            <input id="divider" type="range" aria-label="原图占比" value="47" min="0" max="100">
+          </div>
+          <div class="row caption">
+            <div class="legend"><span>建筑</span><span>天空</span><span>窗户</span><span>楼梯</span></div>
+            <select id="arm" aria-label="演示图训练规模"><option value="multi">32 张训练图</option><option value="single">1 张训练图</option></select>
+          </div>
+        </article>
+        <div class="analysis" id="analysis">
+          <article id="performance">
+            <div class="row"><h2 data-icon="bars">指标对比</h2><button id="inspect" class="quiet">明细 <span data-icon="right"></span></button></div>
+            <div class="measurements" id="scorecards"></div>
+          </article>
+          <article id="training">
+            <div class="row">
+              <h2 data-icon="pulse">训练曲线</h2>
+              <select id="seed" aria-label="训练曲线随机种子"><option value="mean">种子均值</option></select>
+            </div>
+            <div id="chart"></div>
+          </article>
+        </div>
+        <article id="findings" hidden></article>
+        <article id="evidence">
+          <div class="row"><h2 data-icon="layers">实验与证据</h2><button id="evidence-report" class="quiet" data-page="reports">生成报告 <span data-icon="right"></span></button></div>
+          <div id="metrics" class="metrics"></div>
+          <div id="events"></div>
+        </article>
+        <p class="muted" id="provenance">预览为种子 0 的独立演示图。指标来自多图模型在确认集上的 4/4 与 8/8 配置对照。</p>
+      </div>
+      <aside class="copilot">
+        <div class="row panel-top">
+          <h2><span class="spark" data-icon="spark"></span>研究助手</h2>
+          <button class="iconbtn" id="log-toggle" data-icon="history" title="执行日志" aria-label="执行日志" aria-pressed="false"></button>
+        </div>
+        <div class="feed" id="feed">
+          <div id="question"></div>
+          <div id="path"></div>
+          <div id="assessment" role="status"><strong id="status"></strong><p id="note"></p></div>
+          <section id="consents" hidden><h3>工具授权请求</h3><div id="requests"></div></section>
+          <div id="conversation" aria-live="polite"></div>
+        </div>
+        <div class="feed" id="log-panel" hidden>
+          <h3>执行日志</h3>
+          <div id="act-log" tabindex="0" role="log" aria-label="决策与执行记录"></div>
+        </div>
+        <p id="monitor-error" class="error" role="status"></p>
+          <div id="runner" hidden>
+            <div id="allowance"></div>
+            <div class="actions">
+              <button id="step" disabled>执行下一步</button>
+              <button id="finish" class="primary" data-icon="play" disabled>运行至停止</button>
+              <button id="pause" hidden>本步后暂停</button>
+            </div>
+          </div>
+        <div id="next"></div>
+        <div class="composer">
+          <div class="actions" id="suggestions"></div>
+          <form id="chat">
+            <textarea id="message" rows="1" aria-label="任务消息" maxlength="1000" placeholder="输入「指标」「下一步」或「查看报告」"></textarea>
+            <div class="row"><span data-icon="chip">本地分析</span><button class="primary iconbtn" data-icon="send" aria-label="发送"></button></div>
+          </form>
+        </div>
+      </aside>
+    </div>
+    </div>
+  </section>
+  <section data-panel="projects" hidden>
+    <div class="heading">
+      <h1>项目库</h1>
+      <div class="actions"><button id="reference" data-reference data-icon="upload">新建参考实验</button><button class="primary" data-start data-icon="plus">新建研究</button></div>
+    </div>
+    <article><div class="row"><h2 data-icon="folder">我的研究</h2><small>本机数据库</small></div><div id="brief-list"></div></article>
+    <article><div class="row"><h2 data-icon="database">参考实验</h2><small>本机数据库</small></div><div id="experiment-list"></div></article>
+    <article>
+      <div class="row"><h2 data-icon="history">工具运行记录</h2><small>本机数据库</small></div>
+      <nav id="history" aria-label="已保存的运行"></nav>
+      <button id="more" hidden>加载更多</button><p id="catalogError" class="error" role="alert"></p>
+    </article>
+  </section>
+  <section data-panel="examples" hidden>
+    <div class="heading"><div><h1>示例库</h1><p>使用内置数据体验工作流，或从模板起草自己的研究。</p></div><button data-start class="primary" data-icon="plus">新建研究</button></div>
+    <article>
+      <div class="row"><h2 data-icon="layers">示例与模板</h2></div>
+      <div class="example-grid">
+        <button id="open-loop-demo" aria-controls="loop-demo" aria-expanded="false" data-icon="bars"><span>自主读码研究 · v0.3<small>回放失败与复验两次云端实测，无需开机或 API Key。</small></span></button>
+        <button data-example="preview" data-icon="image"><span>建筑分割回放<small>查看历史指标和预览，按需调整判据重算。</small></span></button>
+        <button data-example="diagnosis" data-icon="search"><span>街景逐图诊断<small>用内置街景数据定位持续退步的图片。</small></span></button>
+        <button data-example="fixture" data-icon="layers"><span>类别映射诊断<small>检查、修正并反向复现合成故障。</small></span></button>
+        <button data-example="screw" data-icon="report"><span>工业质检任务书<small>复制一份螺钉漏检诊断模板，编辑后保存。</small></span></button>
+      </div>
+    </article>
+    <article>
+      <div id="loop-demo" hidden></div>
+      <div class="row"><h2 data-icon="bars">四类分割专用工具</h2><button data-example="paired" data-icon="upload">导入四类分割 CSV</button></div>
+      <p class="muted">按固定的建筑、天空、窗户和楼梯 IoU 配对复算。其他数据可在<a href="#reference" data-reference>新建参考实验</a>中自定义指标。</p>
+    </article>
+  </section>
+  <section data-panel="reports" hidden>
+    <div class="heading"><h1>实验报告</h1><button data-page="progress" data-icon="studio">返回工作台</button></div>
+    <article><h2>阶段简报</h2><div id="brief-report" class="report-text"></div>
+      <div id="downloads" class="actions" hidden>
+        <button id="full" class="primary">生成完整报告</button>
+        <a id="report" class="link">下载文本报告</a>
+        <button id="export">导出证据 JSON</button><a id="source" class="link" hidden>原始 CSV</a>
+      </div><pre id="full-report" hidden></pre>
+    </article>
+  </section>
+  <section data-panel="settings" hidden>
+    <div class="heading"><div><h1>模型与密钥</h1><p>添加一个连接即可开始对话。不同阶段可以共用密钥，也可以分别选择服务。</p></div>
+      <button class="primary" id="add-connection" data-icon="plus">添加连接</button>
+    </div>
+    <article>
+      <div class="row"><h2 data-icon="chip">API 连接</h2><small id="keychain-status"></small></div>
+      <div id="connections"></div>
+      <p id="connection-note" class="muted" role="status"></p>
+    </article>
+    <article id="routing-panel" hidden>
+      <div class="row"><h2 data-icon="layers">阶段模型</h2></div>
+      <form id="routing">
+        <label>默认连接<select id="default-model"></select></label>
+        <details class="assets"><summary>按阶段指定连接和模型 <span>选填</span></summary><div id="role-fields"></div></details>
+        <div class="actions"><button>保存阶段设置</button><small id="route-note" role="status"></small></div>
+      </form>
+    </article>
+    <article><h2>工具与 Skills</h2><p id="allowed-tools" class="muted"></p><div id="tools-list"></div></article><details class="contract"><summary>查看预留接口</summary><div id="ports"></div></details></section>
 
-<article><h2>工具与 Skills</h2><p id="allowed-tools" class="muted"></p><div id="tools-list"></div></article><details class="contract"><summary>查看预留接口</summary><div id="ports"></div></details></section>
-</main></div>
-<dialog id="brief-editor"><form id="brief-form"><div class="row"><h2>项目任务书</h2><button type="button" data-close="brief-editor">关闭</button></div>
-<label>项目名称<input name="name" required maxlength="120" placeholder="例如：图文检索编码器复验"></label>
-<label>开放问题<textarea name="question" required maxlength="4000" rows="2" placeholder="希望诊断什么现象，或改进哪项性能？"></textarea></label>
-<div class="pair"><label>仓库与版本<input name="repo" placeholder="本地路径或仓库 URL、分支或提交"></label><label>数据与版本<input name="data" placeholder="数据位置、版本或划分"></label></div>
-<label>成功标准与复验方法<textarea name="criteria" rows="2" placeholder="什么证据足以回答问题？"></textarea></label>
-<div class="pair"><label>运行环境<input name="environment" placeholder="本机、远程或 Colab"></label><label>预算与停止条件<input name="budget" placeholder="时间、费用或动作上限"></label></div>
-<label>授权范围<input name="scope" placeholder="允许读取、执行或共享的内容"></label>
-<p class="muted">保存后可继续编辑。仓库读取、数据接入和通用执行器待接入。</p><p id="brief-error" class="error"></p><div class="actions"><button class="primary">保存任务书草稿</button></div></form></dialog>
-<dialog id="editor"><form id="spec"><div class="row"><h2>新建参考实验</h2><button id="close" type="button">关闭</button></div>
-<label for="mode">数据来源</label><select id="mode"><option value="paired">导入我的分割结果</option><option value="replay">建筑分割 · 历史回放</option><option value="diagnosis">街景 · 逐图诊断</option><option value="fixture">类别映射 · 合成故障</option></select>
+</main>
+<dialog id="model-editor" class="intake-dialog" aria-labelledby="model-title">
+  <form id="connection-form" autocomplete="off">
+    <div class="row"><h2 id="model-title">添加连接</h2><button class="iconbtn" type="button" data-icon="close" aria-label="关闭" data-close="model-editor"></button></div>
+    <div class="pair">
+      <label>连接名称<input name="provider" required maxlength="64" placeholder="例如 个人研究"></label>
+      <label>API 协议<select name="protocol">
+        <option value="responses">OpenAI Responses</option><option value="chat">Chat Completions 兼容</option>
+        <option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini</option>
+      </select></label>
+    </div>
+    <label>模型标识<input name="model" required maxlength="128" placeholder="填写服务商提供的实际模型 ID"></label>
+    <div class="row address-heading">
+      <label id="address-label" for="model-url">Base URL（基础地址）</label>
+      <label id="manual-address"><input name="manual" type="checkbox">手动填写完整请求地址</label>
+    </div>
+    <input id="model-url" name="url" type="url" required maxlength="500" pattern="https://.+" spellcheck="false" aria-describedby="address-note">
+    <datalist id="model-bases">
+      <option value="https://api.deepseek.com">DeepSeek</option>
+      <option value="https://api.openai.com/v1">OpenAI</option>
+    </datalist>
+    <p class="muted" id="address-note"></p>
+    <label>API Key<input id="model-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" autocapitalize="off"></label>
+    <label>保存方式<select name="storage"><option value="keychain">macOS 钥匙串</option><option value="session">仅本次会话</option></select></label>
+    <p class="muted" id="storage-note"></p>
+    <p id="model-error" role="alert" class="error"></p>
+    <div class="row form-foot"><small>保存不会调用模型。测试连接会发送一次简短请求。</small><button class="primary">保存连接</button></div>
+  </form>
+</dialog>
+<dialog id="remove-model" aria-labelledby="remove-title">
+  <h2 id="remove-title">移除连接</h2><p id="remove-note"></p>
+  <p id="remove-error" class="error" role="alert"></p>
+  <div class="actions"><button data-close="remove-model">取消</button><button id="remove-confirm" class="negative">移除连接与密钥</button></div>
+</dialog>
+<dialog id="details">
+  <div class="row"><h2>逐种子指标变化</h2><button class="iconbtn" data-icon="close" data-close="details" aria-label="关闭"></button></div>
+  <p class="muted">候选配置减去基线，单位为百分点。</p><div class="metrics" id="seed-table"></div>
+</dialog>
+<dialog id="brief-editor" class="intake-dialog" aria-labelledby="brief-title">
+  <form id="brief-form">
+    <div class="row"><h2 id="brief-title">新建研究</h2><button type="button" data-close="brief-editor" class="iconbtn" data-icon="close" aria-label="关闭"></button></div>
+    <label>研究问题或工程需求 <span class="required">必填</span>
+      <textarea name="question" required maxlength="4000" rows="3" placeholder="要解释什么现象、验证哪个假设，或解决什么生产问题？"></textarea>
+    </label>
+    <label>项目名称<input name="name" maxlength="120" placeholder="留空时从问题中提取标题"></label>
+    <div class="block-heading"><h3>验收标准</h3><button type="button" class="quiet" data-add="brief" data-icon="plus">添加指标</button></div>
+    <textarea name="criteria" aria-label="验收标准" rows="2" maxlength="4000" placeholder="哪些证据能回答问题？可以只描述复验方法，稍后再补充数值目标。"></textarea>
+    <div id="brief-rules"></div>
+    <details id="resources" class="assets">
+      <summary>资料与运行条件 <span>选填</span></summary>
+      <div class="pair">
+        <label>代码与文档<input name="repo" placeholder="仓库、文档地址或版本"></label>
+        <label>数据与已有结果<input name="data" placeholder="文件位置、数据版本或划分"></label>
+        <label>运行环境<input name="environment" placeholder="设备、本机或远程环境"></label>
+        <label>预算与停止条件<input name="budget" placeholder="时长、费用或资源上限"></label>
+      </div>
+      <div class="block-heading">
+        <button type="button" class="quiet" id="gce-check">检查 GCP GPU 配额</button>
+        <button type="button" class="quiet" id="gce-use" hidden>填入运行环境</button>
+      </div>
+      <p id="gce-status" class="muted" role="status">仅查询 Google Cloud 配额，不启动实例或上传文件。</p>
+      <label>授权范围<input name="scope" placeholder="允许读取、执行或共享的内容"></label>
+    </details>
+    <p id="brief-error" class="error" role="alert"></p>
+    <div class="row form-foot"><small>保存在本机，不会读取路径或启动作业。</small><button id="save-brief" class="primary">创建研究</button></div>
+  </form>
+</dialog>
+<dialog id="reference-editor" class="intake-dialog" aria-labelledby="reference-title">
+  <form id="reference-form">
+    <div class="row"><h2 id="reference-title">新建参考实验</h2><button type="button" data-close="reference-editor" class="iconbtn" data-icon="close" aria-label="关闭"></button></div>
+    <ol id="steps"><li>1　实验数据</li><li>2　指标与验收</li></ol>
+    <fieldset id="source-step">
+      <div class="pair">
+        <label>实验名称<input name="name" maxlength="120" placeholder="可留空，使用文件名或生成记录标题"></label>
+        <label>关联研究<select id="owner" name="project"></select></label>
+      </div>
+      <fieldset class="sources">
+        <legend>数据来源</legend>
+        <label><input type="radio" name="source" value="csv" checked>导入 CSV</label>
+        <label><input type="radio" name="source" value="manual">手动记录</label>
+      </fieldset>
+      <fieldset id="csv-fields">
+        <div id="choose-file">
+          <label class="file-box" for="data-file"><span data-icon="upload"></span><b>选择或拖入结果文件</b><small>UTF-8 CSV · 首行为列名 · 最大 512 KiB</small></label>
+          <input id="data-file" type="file" accept=".csv,text/csv" aria-label="选择结果文件">
+          <div class="row"><button type="button" class="quiet" id="paste-toggle" aria-expanded="false">粘贴 CSV 文本</button><button type="button" id="csv-template" class="quiet">下载格式示例</button></div>
+          <textarea id="pasted" aria-label="CSV 文本" rows="4" placeholder="粘贴含表头的数据，列名和单位由你决定" hidden></textarea>
+        </div>
+        <div id="file-preview" hidden>
+          <div class="row"><strong id="file-name"></strong><button type="button" class="quiet" id="replace-file">更换数据</button></div>
+          <small id="file-stats"></small><div id="sample-rows" class="metrics"></div>
+        </div>
+      </fieldset>
+      <fieldset id="manual-fields" hidden disabled>
+        <label>资料来源<input name="origin" placeholder="可填实验版本、论文、日志或文件位置"></label>
+        <label>观察与证据<textarea name="observation" rows="3" maxlength="8000" placeholder="记录已有结果、现场现象或复验过程。数值可在下一步填写。"></textarea></label>
+      </fieldset>
+    </fieldset>
+    <fieldset id="metric-step" hidden disabled>
+      <div id="source-summary" class="source-summary"></div>
+      <fieldset id="arrangement">
+        <label>分析方式<select id="layout"><option value="single">整表汇总</option><option value="groups">对比两组结果</option></select></label>
+        <fieldset id="groups" hidden disabled>
+          <div class="pair"><label>分组列<select id="group-by"></select></label><label>配对列<select id="pair-by"></select></label></div>
+          <div class="pair"><label>基线组<select id="baseline"></select></label><label>对照组<select id="candidate"></select></label></div>
+        </fieldset>
+      </fieldset>
+      <div class="block-heading"><h3>实验指标</h3><button type="button" class="quiet" data-add="reference" data-icon="plus">添加指标</button></div>
+      <p class="muted" id="metric-help"></p>
+      <div id="reference-rules"></div>
+      <label>验收说明<textarea name="criteria" maxlength="4000" rows="2" placeholder="可记录复验方法、适用条件或非数值标准。"></textarea></label>
+    </fieldset>
+    <p id="reference-error" class="error" role="alert"></p>
+    <div class="row form-foot"><small>原始数据仅保存在本机。</small><div class="actions"><button type="button" id="back-step" hidden>上一步</button><button class="primary" id="save-reference">下一步</button></div></div>
+  </form>
+</dialog>
+<dialog id="editor" aria-labelledby="tool-title"><form id="spec"><div class="row"><h2 id="tool-title"></h2><button id="close" class="iconbtn" aria-label="关闭" data-icon="close" type="button"></button></div>
+<input type="hidden" id="mode"><p id="tool-context" class="muted"></p>
 <div id="importBox"><label for="file">配对结果 CSV</label><input id="file" type="file" accept=".csv,text/csv" required>
 <p class="muted">每个种子各填一行 baseline 和 candidate，四类 IoU 均填 0–1。<a href="/api/paired-template.csv" download="visionlab-template.csv">下载示例模板</a></p></div>
-<label for="request">研究问题</label><textarea id="request" rows="2" required maxlength="4000" placeholder="例如：候选配置的建筑 IoU 提升是否值得替换基线？"></textarea>
-<div id="controls"><label for="objective">需要提升的目标</label><select id="objective"><option value="building">建筑 IoU 均值</option><option value="miou">四类 mIoU 均值</option></select>
+<label for="request">研究问题</label><textarea id="request" rows="2" required maxlength="4000" placeholder="描述本次检查的问题"></textarea>
+<div id="controls"><label for="objective">分割评测目标</label><select id="objective"><option value="building">建筑 IoU 均值</option><option value="miou">四类 mIoU 均值</option></select>
 <label for="drop">天空 IoU 最多下降（百分点）</label><input id="drop" required type="number" min="0" max="100" step="any" value="2">
 <label for="criterion">限降判据</label><select id="criterion"><option value="mean">配对种子的均值</option><option value="each">每个种子均须满足</option></select></div>
 <label for="budget">最多执行动作数</label><input id="budget" required type="number" min="1" max="50" value="2">
-<p class="muted">按以上字段确定执行条件，原文随任务保存。确认后冻结数据和判据。</p><p id="formError" class="error" role="alert"></p>
+<p class="muted">使用本地专用工具。确认后冻结本次数据和判据。</p><p id="formError" class="error" role="alert"></p>
 <div class="actions"><button class="primary" id="create">确认并创建</button></div></form></dialog>
 </body></html>

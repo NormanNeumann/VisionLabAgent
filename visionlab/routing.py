@@ -55,46 +55,78 @@ def resolve(config, role, locked=None):
     return endpoint
 
 
-def request(ep, prompt, transport=None):
+def request(
+    ep,
+    prompt,
+    transport=None,
+    *,
+    credential=None,
+    structured=True,
+    limit=1200,
+    system=None
+):
     url = urlparse(ep.url)
     if url.scheme != "https" or not url.hostname or url.username or url.password:
         raise ValueError("HTTPS endpoint required")
-    key = os.environ[ep.key_env]
+    key = os.environ[ep.key_env] if credential is None else credential
     if not key:
         raise ValueError("missing credential")
     headers = {"Authorization": "Bearer " + key}
     msg = [{"role": "user", "content": prompt}]
     if ep.protocol == "responses":
         payload = dict(
-            model=ep.model, input=prompt, store=False, max_output_tokens=1200
+            model=ep.model, input=prompt, store=False, max_output_tokens=limit
         )
     elif ep.protocol == "chat":
         payload = dict(
             model=ep.model,
             messages=msg,
-            max_tokens=1200,
+            max_tokens=limit,
             response_format={"type": "json_object"},
         )
     elif ep.protocol == "anthropic":
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
-        payload = dict(model=ep.model, messages=msg, max_tokens=1200)
+        payload = dict(model=ep.model, messages=msg, max_tokens=limit)
     else:
         headers = {"x-goog-api-key": key}
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 1200,
+                "maxOutputTokens": limit,
             },
         }
+    if system:
+        if ep.protocol == "responses":
+            payload["instructions"] = system
+        elif ep.protocol == "chat":
+            msg.insert(0, {"role": "system", "content": system})
+        elif ep.protocol == "anthropic":
+            payload["system"] = system
+        else:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+    if not structured:
+        if ep.protocol == "chat":
+            payload.pop("response_format")
+            if (
+                url.hostname == "api.deepseek.com"
+                and "flash" in ep.model.lower()
+                and system
+            ):
+                payload["thinking"] = {"type": "disabled"}
+            if url.hostname == "api.openai.com":
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+                payload["store"] = False
+        elif ep.protocol == "gemini":
+            payload["generationConfig"].pop("responseMimeType")
     with httpx.Client(
-        timeout=45, transport=transport, follow_redirects=False
+        timeout=90, transport=transport, follow_redirects=False
     ) as client:
         resp = client.post(ep.url, headers=headers, json=payload)
         resp.raise_for_status()
         obj = resp.json()
     if ep.protocol == "responses":
-        raw = next(
+        raw = "\n".join(
             c["text"]
             for m in obj["output"]
             for c in m.get("content", [])
@@ -103,9 +135,13 @@ def request(ep, prompt, transport=None):
     elif ep.protocol == "chat":
         raw = obj["choices"][0]["message"]["content"]
     elif ep.protocol == "anthropic":
-        raw = next(x["text"] for x in obj["content"] if x["type"] == "text")
+        raw = "\n".join(x["text"] for x in obj["content"] if x["type"] == "text")
     else:
-        raw = obj["candidates"][0]["content"]["parts"][0]["text"]
+        raw = "\n".join(
+            part["text"]
+            for part in obj["candidates"][0]["content"]["parts"]
+            if "text" in part and not part.get("thought")
+        )
     return raw, {
         "model": obj.get("model") or obj.get("modelVersion") or ep.model,
         "reported": bool(obj.get("model") or obj.get("modelVersion")),

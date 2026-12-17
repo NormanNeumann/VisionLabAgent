@@ -1,5 +1,4 @@
-const pages = {projects:'我的研究项目',progress:'研究进展',evidence:'实验与证据',reports:'实验报告',settings:'模型与工具'};
-let page='projects', reportView=null, editing=null, monitorKey='', cursor=0, polling=false, visualSignature='', views=[];
+let page='projects', reportView=null, monitorKey='', cursor=0, polling=false, visualSignature='', views=[];
 let hiddenViews=new Set();
 function navigate(next) {
   page=next;
@@ -8,7 +7,9 @@ function navigate(next) {
     if (button.dataset.page===next) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   });
-  $('crumb').textContent=pages[next];
+  window.scrollTo(0,0);
+  if(next==='progress' && current) $('feed').scrollTop=$('feed').scrollHeight;
+  if(next==='projects') research.list();
   if(next==='reports') captureReport();
   if(next==='progress') poll();
 }
@@ -16,80 +17,7 @@ document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>navigate(b.dat
 function readLocal(key,fallback) {
   try { return JSON.parse(localStorage.getItem('visionlab:'+key)) ?? fallback; } catch { return fallback; }
 }
-function saveLocal(key,value) { localStorage.setItem('visionlab:'+key,JSON.stringify(value)); }
-function briefs() {return readLocal('briefs',[]);}
-function editBrief(item) {
-  editing=item?.id || null;
-  $('brief-form').reset(); $('brief-error').textContent='';
-  for(const field of $('brief-form').elements) if(field.name) field.value=item?.[field.name] || '';
-  $('brief-editor').showModal();
-}
-function listBriefs() {
-  const target=$('brief-list'); target.replaceChildren();
-  const items=briefs();
-  if(!items.length) {
-    const empty=el('div','','project-empty'), stages=el('div','','path');
-    empty.append(el('h3','建立第一份研究任务书'),el('p','记录研究问题、仓库和数据版本，并约定什么证据足以验收结果。'));
-    for(const text of ['研究资产','开放问题','复验条件']) stages.append(el('span',text));
-    empty.append(stages); target.append(empty);
-  }
-  for(const item of items) {
-    const btn=el('button','','brief-entry');
-    btn.append(el('strong',item.name),el('small',item.question),el('small','草稿 · '+new Date(item.updated).toLocaleString()));
-    btn.onclick=()=>editBrief(item); target.append(btn);
-  }
-}
-$('new').onclick=()=>editBrief(null);
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
-$('brief-form').onsubmit=e=>{
-  e.preventDefault(); const data=Object.fromEntries(new FormData(e.target));
-  if(!data.name.trim() || !data.question.trim()) { $('brief-error').textContent='请填写项目名称和研究问题。'; return; }
-  const item={...data,id:editing || crypto.randomUUID(),updated:Date.now()};
-  try {saveLocal('briefs',[item,...briefs().filter(b=>b.id!==item.id)]);listBriefs();$('brief-editor').close();}
-  catch { $('brief-error').textContent='浏览器未能保存，请检查存储空间或权限。'; }
-};
-
-const stages={clarify:'需求澄清',review:'任务书审查',research:'常规研究',strict:'高严谨度研究',verify:'独立复核',write:'报告撰写'};
-const mappings=readLocal('routing',{});
-const connections=readLocal('connections',[]);
-const bindings={...mappings.providers};
-for (const [stage,label] of Object.entries(stages)) {
-  const row=el('div','','pair');
-  const model=el('label',label+' · 模型'), input=document.createElement('input');
-  input.name=stage;input.value=mappings[stage] || '';input.placeholder='模型标识';model.append(input);
-  const provider=el('label','模型连接'), select=document.createElement('select');
-  select.dataset.stage=stage;select.onchange=()=>bindings[stage]=select.value;provider.append(select);
-  row.append(model,provider);$('role-fields').append(row);
-}
-function listConnections() {
-  const box=$('connections');box.replaceChildren();
-  for(const connection of connections){
-    const btn=el('button',connection.provider+' · '+connection.protocol+' · '+connection.credential_ref,'entry');
-    btn.onclick=()=>{for(const [key,value] of Object.entries(connection))$('connection-form').elements.namedItem(key).value=value;};
-    box.append(btn);
-  }
-  for(const field of $('role-fields').querySelectorAll('select')){
-    field.replaceChildren(new Option('待选择连接',''));
-    for(const connection of connections)field.append(new Option(connection.provider,connection.provider));
-    field.value=bindings[field.dataset.stage] || '';
-  }
-}
-listConnections();
-$('connection-form').onsubmit=e=>{
-  e.preventDefault();
-  const entry=Object.fromEntries(new FormData(e.target));entry.provider=entry.provider.trim();
-  if(!entry.provider){$('connection-note').textContent='请输入连接名称。';return;}
-  const next=[...connections.filter(c=>c.provider!==entry.provider),entry];
-  try{
-    saveLocal('connections',next);connections.splice(0,connections.length,...next);listConnections();
-    $('connection-note').textContent='已保存连接草案，可在下方选择阶段模型。';e.target.reset();
-  }catch{$('connection-note').textContent='连接草案保存失败。';}
-};
-$('routing').onsubmit=e=>{
-  e.preventDefault();
-  try {saveLocal('routing',{...Object.fromEntries(new FormData(e.target)),providers:bindings});$('route-note').textContent='已保存至当前浏览器，待模型路由接入后应用。';}
-  catch { $('route-note').textContent='配置草案保存失败。'; }
-};
 let providers={};
 async function loadPorts() {
   try {
@@ -109,16 +37,46 @@ async function loadPorts() {
         }[key],'muted'),el('small',status,'state'));$('tools-list').append(block);
       }
     }
-  } catch(e) { $('ports').textContent=$('tools-list').textContent=e.message; }
+  } catch(e) { $('connection').textContent='连接异常'; $('ports').textContent=$('tools-list').textContent=e.message; }
 }
 function renderProgress(v) {
   $('allowed-tools').textContent='当前任务允许的动作 · '+v.skill.allowed.map(a=>names[a] || a).join('、');
-  const path=$('path');path.replaceChildren(el('span','任务已确认'));
-  for(const event of v.timeline) path.append(el('span',names[event.action] || event.action));
-  if(v.options.length) path.append(el('span','待执行 · '+(names[v.options[0]] || v.options[0])));
-  document.querySelectorAll('.context').forEach(n=>n.textContent=v.skill.limits.request+' · v'+v.skill.version);
-  $('metric-empty').hidden=Boolean($('metrics').children.length);
-  $('message').disabled=false;
+  const skill=v.skill, spec=skill.limits;
+  const replay=spec.mode==='replay';
+  for(const id of ['question','tag','assessment','evidence','log-toggle']) $(id).hidden=false;
+  for(const id of ['preview','provenance','training']) $(id).hidden=!replay;
+  if(replay) loadReference().catch(error=>{ $('chart').textContent=error.message; });
+  $('tag').textContent=modes[spec.mode];
+  metadata(['版本 '+skill.version,'运行 '+skill.task.slice(0,8),'已用 '+(spec.max_actions-skill.remaining)+' / '+spec.max_actions+' 次动作']);
+  $('performance').hidden=!comparison;
+  $('analysis').hidden=!comparison && !replay;
+  const criterion=spec.criterion==='each'?'每个种子':'配对均值';
+  const objective=spec.objective==='building'?'建筑 IoU':'四类 mIoU';
+  $('question').textContent=['paired','replay'].includes(spec.mode)
+    ? objective+' 均值须提升。按'+criterion+'判定，天空 IoU 最多下降 '+spec.max_drop_pp+' 个百分点。'
+    : spec.request;
+  $('path').replaceChildren();
+  trail('任务已确认',modes[spec.mode]+' · '+skill.allowed.length+' 项可用检查');
+  for(const event of v.timeline) {
+    const detail=event.reflection===v.decision?'已记录逐图检查结果。':event.reflection;
+    trail(names[event.action] || event.action,detail);
+  }
+  $('assessment').classList.toggle('caution',['hold','paused'].includes(v.state));
+  $('status').textContent=v.options.length?'下一步 · '+names[v.options[0]]:v.decision;
+  $('note').textContent=v.options.length?v.next_checks[v.options[0]][1]:'';
+  $('runner').hidden=!v.options.length || !$('log-panel').hidden;
+  $('allowance').textContent='剩余 '+skill.remaining+' 次动作';
+  $('next').replaceChildren();
+  $('suggestions').replaceChildren();
+  if(!v.options.length){
+    if(replay && v.state==='hold') referenceActions();
+    else nextAction('查看实验报告',()=>navigate('reports'));
+  }
+  suggestion('查看证据',()=>$('evidence').scrollIntoView({behavior:'smooth'}));
+  if(comparison && !replay) suggestion('种子差异',()=>$('inspect').click());
+  if(replay && v.state!=='hold') suggestion('调整判据',()=>openSetup('replay'));
+  if(!$('feed').hidden) $('feed').scrollTop=$('feed').scrollHeight;
+  if(page==='reports') captureReport();
   if(monitorKey!==v.skill.task+':'+v.skill.version) {
     resetMonitor(); monitorKey=v.skill.task+':'+v.skill.version;
   }
@@ -131,13 +89,13 @@ function resetMonitor() {
 }
 function resetProgress() {
   $('allowed-tools').textContent='打开研究运行后可查看该任务允许的动作。';
-  resetMonitor(); $('path').replaceChildren();$('metric-empty').hidden=false;
-  $('chat-note').textContent='';$('message').value='';$('message').disabled=true;
-  document.querySelectorAll('.context').forEach(n=>n.textContent='尚未选择运行');
-  reportView=null; $('full-report').hidden=true;
+  resetMonitor();
+  reportView=null;
+  $('full-report').hidden=true;
 }
 function drawViews(){
-  const grid=$('visuals'),picker=$('view-picker');grid.replaceChildren();picker.replaceChildren();
+  const grid=$('visuals'),picker=$('view-picker');clearPlots(grid);picker.replaceChildren();
+  $('live').hidden=!views.length;
   if(!views.length){grid.append(el('p','暂无训练采样或可视化帧。','muted'));return;}
   for(const view of views){
     const label=el('label',''),check=document.createElement('input');check.type='checkbox';check.checked=!hiddenViews.has(view.key);
@@ -150,22 +108,6 @@ function drawViews(){
     grid.append(fig);
   }
   if(!grid.children.length) grid.append(el('p','请选择一个监控视图。','muted'));
-}
-function drawCurve(fig,rows){
-  const values=rows.flatMap(row=>row.slice(1).filter(Number.isFinite));
-  if(!rows.length || !values.length)return;
-  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 300 105');svg.setAttribute('role','img');svg.setAttribute('aria-label','按实际步数绘制的训练和验证损失');
-  const lo=Math.min(...values),hi=Math.max(...values),first=rows[0][0],last=rows.at(-1)[0];
-  for(const [column,color] of [[1,'#175e56'],[2,'#7d579f']]){
-    let d='',next='M';
-    for(const row of rows){if(!Number.isFinite(row[column])){next='M';continue;}
-      const x=4+(row[0]-first)/Math.max(last-first,1)*292,y=98-(row[column]-lo)/(hi-lo||1)*90;
-      d+=next+x+' '+y+' ';if(next==='M')d+='l0.1 0 ';next='L';
-    }
-    const path=document.createElementNS(ns,'path');path.setAttribute('d',d);path.setAttribute('fill','none');path.setAttribute('stroke',color);path.setAttribute('stroke-width','2');path.setAttribute('stroke-linecap','round');svg.append(path);
-  }
-  fig.append(svg,el('small','步数 '+first+'–'+last+' · 训练（绿） / 验证（紫）'));
 }
 $('columns').onchange=e=>$('visuals').dataset.layout=e.target.value;
 let consentSignature='';
@@ -205,7 +147,7 @@ async function poll(){
     const [decisionResult,visualResult,consentsResult]=await Promise.allSettled([workspaceAPI.decisions(s.task,s.version,cursor),workspaceAPI.visuals(s.task,s.version),loadConsents(s,key)]);
     if(key!==monitorKey)return;
     const events=decisionResult.status==='fulfilled'?decisionResult.value:[];
-    const log=$('act-log'),follow=log.scrollHeight-log.clientHeight-log.scrollTop<10;
+    const log=$('act-log'),panel=$('log-panel'),follow=panel.scrollHeight-panel.clientHeight-panel.scrollTop<10;
     if(!cursor)log.textContent=events.length?'':'等待本任务的决策记录。';
     for(const event of events){
       if(event.id<=cursor)continue;
@@ -215,7 +157,7 @@ async function poll(){
       log.append(row);cursor=event.id;
     }
     while(log.children.length>500)log.firstElementChild.remove();
-    if(follow)log.scrollTop=log.scrollHeight;
+    if(follow)panel.scrollTop=panel.scrollHeight;
     const visuals=visualResult.status==='fulfilled'?visualResult.value:views;
     const signature=JSON.stringify(visuals);
     if(signature!==visualSignature){views=visuals;visualSignature=signature;drawViews();}
@@ -228,11 +170,25 @@ setInterval(poll,1500);
 function captureReport(){
   reportView=current?structuredClone(current):null;
   const box=$('brief-report');box.replaceChildren();$('full-report').hidden=true;
-  if(!reportView){box.textContent='打开运行后可查看逐轮观察和当前结论。';return;}
+  if(!reportView){
+    $('downloads').hidden=true;
+    $('source').hidden=true;
+    if(research.active()) {research.report(box);return;}
+    if(!comparison){research.emptyReport(box);return;}
+    $('downloads').hidden=false;
+    $('source').hidden=true;
+    $('report').href='#report';
+    reportView={reference:true,comparison,question:$('question').textContent,decision:$('note').textContent};
+    box.append(el('h3','建筑语义分割 · 历史回放'),el('p',reportView.question),
+      metricTable(comparison),el('p',reportView.decision));
+    return;
+  }
   const v=reportView;
   box.append(el('p',v.skill.limits.request),el('small','任务版本 '+v.skill.version+' · 截至第 '+v.timeline.length+' 步','muted'));
   const list=el('ol','');for(const e of v.timeline)list.append(el('li',(names[e.action] || e.action)+' · '+e.reflection));
-  box.append(list,el('p',v.decision),el('p',v.options.length?'待验证：'+v.options.map(a=>names[a]||a).join('、'):'本轮已结束。','muted'));
+  box.append(list);
+  if(v.decision!==v.timeline.at(-1)?.reflection) box.append(el('p',v.decision));
+  box.append(el('p',v.options.length?'待验证：'+v.options.map(a=>names[a]||a).join('、'):'本轮已结束。','muted'));
 }
 function snapshotText(v){
   return [v.skill.limits.request,'任务 '+v.skill.task+' · 版本 '+v.skill.version,'已完成动作 '+v.timeline.length,
@@ -240,6 +196,14 @@ function snapshotText(v){
     '', '任务条件',JSON.stringify(v.skill.limits,null,2)].join('\n');
 }
 async function fullText(v){
+  if(v.reference){
+    const rows=Object.entries(metricsLabels).map(([key,label])=>{
+      const m=v.comparison.metrics[key];
+      return label+' '+percent(m.baseline)+' → '+percent(m.candidate)+'，变化 '+points(m.delta)+' 个百分点';
+    });
+    return ['VisionLab · 建筑语义分割 · 历史确认集','多图编码器 4/4 → 8/8',v.question,
+      ...rows,v.decision,'证据摘要 '+v.comparison.evidence].join('\n');
+  }
   const query=new URLSearchParams({version:v.skill.version,completed:v.timeline.length});
   const r=await fetch('/api/tasks/'+encodeURIComponent(v.skill.task)+'/report?'+query);
   if(r.status===409)return snapshotText(v);
@@ -251,19 +215,47 @@ function download(text,type,name){
 async function getFull(save){
   const v=reportView;if(!v)return;
   try{const text=await fullText(v);if(v!==reportView)return;
-    if(save)download(text,'text/plain','report-'+v.skill.task+'.txt');
+    if(save)download(text,'text/plain','report-'+(v.skill?.task || 'reference')+'.txt');
     else{$('full-report').textContent=text;$('full-report').hidden=false;}
   }catch(e){$('full-report').textContent=e.message;$('full-report').hidden=false;}
 }
 $('full').onclick=()=>getFull(false);
 $('report').onclick=e=>{e.preventDefault();getFull(true);};
-$('export').onclick=()=>{if(reportView)download(JSON.stringify(reportView,null,2),'application/json','research-'+reportView.skill.task+'.json');};
-$('chat').onsubmit=e=>{
-  e.preventDefault();if(!current)return;
-  const text=$('message').value.trim();if(!text)return;
-  if (/(?:我想|我要|我希望|我需要|我要求|请求|想要)(?:人工|手动|亲自)?(?:介入|接管)|^(?:介入|接管|生成报告|查看报告|看看报告|实验报告)[。！!？?]?$/.test(text)){
-    $('message').value='';navigate('reports');return;
+$('export').onclick=()=>{if(reportView)download(JSON.stringify(reportView,null,2),'application/json','research-'+(reportView.skill?.task || 'reference')+'.json');};
+
+function localAnswer(text){
+  if(/下一步|建议|原因|判断|结论/.test(text)) return [$('status').textContent,$('note').textContent].join('。');
+  if(/预算|额度|剩余/.test(text)) return current?'剩余 '+current.skill.remaining+' 次动作。':'历史示例只读，不消耗动作额度。';
+  if(/种子|最差|退步/.test(text) && comparison){
+    return '天空 IoU 变化（百分点）\n'+comparison.seeds.map((seed,i)=>
+      '种子 '+seed+'   '+points(comparison.metrics.sky.by_seed[i])).join('\n');
   }
-  $('chat-note').textContent='通用对话服务待接入。当前支持主动请求介入或查看报告。';
+  if(/指标|成绩|结果|天空|建筑|iou|对比/i.test(text) && comparison) {
+    return Object.entries(metricsLabels).map(([key,label])=>{
+      const m=comparison.metrics[key];
+      return label+'   '+percent(m.baseline)+' → '+percent(m.candidate);
+    }).join('\n');
+  }
+  return '当前使用本地规则。可输入「下一步」「查看证据」「查看报告」或「剩余预算」。有配对数据时还可以查询「指标」和「种子差异」。';
+}
+$('message').onkeydown=e=>{
+  if(e.key==='Enter' && !e.shiftKey && !e.isComposing){
+    e.preventDefault();
+    $('chat').requestSubmit();
+  }
 };
-listBriefs();resetProgress();loadPorts();catalog();resume();
+$('chat').onsubmit=e=>{
+  e.preventDefault();
+  const text=$('message').value.trim();
+  if(!text)return;
+  $('message').value='';
+  if(/介入|接管|报告|简报/.test(text)){navigate('reports');return;}
+  if(/查看证据/.test(text)){$('evidence').scrollIntoView();return;}
+  if(text==='逐图诊断'&&!busy&&(!current || current.skill.limits.mode==='replay')){openSetup('diagnosis');return;}
+  showLog(false);
+  $('conversation').append(el('p',text,'ask'),el('p',localAnswer(text),'answer'));
+  if(!$('feed').hidden) $('feed').scrollTop=$('feed').scrollHeight;
+};
+loadPorts();
+catalog();
+research.initialize();

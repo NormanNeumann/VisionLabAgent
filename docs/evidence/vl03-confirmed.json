@@ -1,0 +1,410 @@
+{
+  "id": "vld171323601f64a34af58421c449ecbb5",
+  "item": "dm",
+  "question": "能否在误读和新增失败均为零的约束下减少拒读？",
+  "criteria": "",
+  "spec": {
+    "id": "d171323601f64a34af58421c449ecbb5",
+    "revision": 1,
+    "project": "visionlab-agent",
+    "vm": "cloud-shell-check",
+    "zone": "asia-northeast1-a",
+    "authorize_upload": true,
+    "mode": "auto",
+    "planner": "rules",
+    "route": "",
+    "share_summary": false,
+    "max_calls": 0,
+    "max_steps": 8,
+    "minutes": 8,
+    "patience": 6,
+    "gain": 1,
+    "max_lost": 0,
+    "max_p95_ms": null
+  },
+  "seed": 336779651,
+  "bundle": "6e8f78d6ac939bafe95102b43ae2c25e690bfae5691645b1eefb8ef716a1c189",
+  "version": "0.3.0",
+  "seq": 8,
+  "status": "candidate",
+  "updated": 1797444282.2951293,
+  "created": 1797444269.916157,
+  "deadline": 1797444749.916157,
+  "planner": "rules",
+  "calls": 0,
+  "pending": null,
+  "source": "",
+  "steps": [
+    {
+      "plan": {
+        "action": "inspect",
+        "recipe": "zoom2",
+        "reason": "重新解码开发图，定位剩余拒读和误读",
+        "hypothesis": "拒读可能集中在少数退化条件",
+        "prediction": "按样本找出主要失败组",
+        "falsification": "没有失败样本，或剩余可改善量不足"
+      },
+      "result": {
+        "request": {
+          "run": "vld171323601f64a34af58421c449ecbb5",
+          "ordinal": 1,
+          "recipe": "zoom2",
+          "action": "inspect",
+          "version": "6e8f78d6ac939bafe95102b43ae2c25e690bfae5691645b1eefb8ef716a1c189"
+        },
+        "worker": "zxing-0.3",
+        "archive": "e4b8f9bffc7b6a416f8898fb9f43ee1e0da58c887827d5b4914b33d2e8420b22",
+        "score": {
+          "n": 528,
+          "correct": 510,
+          "reject": 18,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 14,
+            "blur_2.2": 4
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.88211,
+          "prediction_hash": "2b02fb8779ec76be1560bf44874b4f7c052671b845697d26c25eb5ee3826279a"
+        },
+        "reference": {
+          "n": 528,
+          "correct": 510,
+          "reject": 18,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 14,
+            "blur_2.2": 4
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.88211,
+          "prediction_hash": "2b02fb8779ec76be1560bf44874b4f7c052671b845697d26c25eb5ee3826279a"
+        }
+      },
+      "reflection": "基线拒读 18 张，按失败类型安排后续检查。",
+      "hash": "b2e4bab1e2abd16433d2045f9c0659670f8c36209d8c57c10ecf9c6eafe9a3e3",
+      "completed": 1797444274.674777,
+      "source": "harness"
+    },
+    {
+      "plan": {
+        "action": "experiment",
+        "recipe": "smooth",
+        "reason": "仅放大 2 倍在 contrast_16 仍有 14 张失败",
+        "hypothesis": "低对比度图的噪声可能干扰边界判定",
+        "prediction": "读对数增加且误读不增加",
+        "falsification": "净增不足或新增失败、延迟超出任务上限"
+      },
+      "result": {
+        "request": {
+          "run": "vld171323601f64a34af58421c449ecbb5",
+          "ordinal": 2,
+          "recipe": "smooth",
+          "action": "experiment",
+          "version": "6e8f78d6ac939bafe95102b43ae2c25e690bfae5691645b1eefb8ef716a1c189"
+        },
+        "worker": "zxing-0.3",
+        "archive": "e4b8f9bffc7b6a416f8898fb9f43ee1e0da58c887827d5b4914b33d2e8420b22",
+        "score": {
+          "n": 528,
+          "correct": 481,
+          "reject": 47,
+          "wrong": 0,
+          "failures": {
+            "px_1.5": 38,
+            "blur_2.2": 5,
+            "contrast_16": 4
+          },
+          "won": 13,
+          "lost": 42,
+          "recovered": [
+            "diagnostic_003_contrast_16",
+            "diagnostic_007_contrast_16",
+            "diagnostic_013_contrast_16",
+            "diagnostic_015_contrast_16",
+            "diagnostic_018_contrast_16",
+            "diagnostic_024_contrast_16",
+            "diagnostic_030_contrast_16",
+            "diagnostic_036_contrast_16",
+            "diagnostic_037_contrast_16",
+            "diagnostic_041_blur_2.2",
+            "diagnostic_044_contrast_16",
+            "diagnostic_045_contrast_16",
+            "diagnostic_046_contrast_16"
+          ],
+          "regressed": [
+            "diagnostic_000_px_1.5",
+            "diagnostic_002_px_1.5",
+            "diagnostic_003_px_1.5",
+            "diagnostic_004_px_1.5",
+            "diagnostic_007_px_1.5",
+            "diagnostic_008_contrast_16",
+            "diagnostic_010_px_1.5",
+            "diagnostic_011_px_1.5",
+            "diagnostic_011_contrast_16",
+            "diagnostic_012_px_1.5",
+            "diagnostic_014_px_1.5",
+            "diagnostic_015_px_1.5",
+            "diagnostic_016_px_1.5",
+            "diagnostic_017_px_1.5",
+            "diagnostic_018_px_1.5",
+            "diagnostic_019_px_1.5",
+            "diagnostic_020_px_1.5",
+            "diagnostic_021_px_1.5",
+            "diagnostic_022_px_1.5",
+            "diagnostic_024_px_1.5",
+            "diagnostic_025_px_1.5",
+            "diagnostic_026_px_1.5",
+            "diagnostic_026_blur_2.2",
+            "diagnostic_027_px_1.5",
+            "diagnostic_028_px_1.5",
+            "diagnostic_029_px_1.5",
+            "diagnostic_030_px_1.5",
+            "diagnostic_031_px_1.5",
+            "diagnostic_032_px_1.5",
+            "diagnostic_033_px_1.5",
+            "diagnostic_034_px_1.5",
+            "diagnostic_035_px_1.5",
+            "diagnostic_036_px_1.5",
+            "diagnostic_038_px_1.5",
+            "diagnostic_040_px_1.5",
+            "diagnostic_040_blur_2.2",
+            "diagnostic_042_px_1.5",
+            "diagnostic_043_px_1.5",
+            "diagnostic_044_px_1.5",
+            "diagnostic_045_px_1.5",
+            "diagnostic_046_px_1.5",
+            "diagnostic_047_px_1.5"
+          ],
+          "p95_ms": 1.04733,
+          "prediction_hash": "e3e3930341b07d2026013593860e0e1db028c308245f06830dcd34ed9372616f"
+        },
+        "reference": {
+          "n": 528,
+          "correct": 510,
+          "reject": 18,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 14,
+            "blur_2.2": 4
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.88706,
+          "prediction_hash": "2b02fb8779ec76be1560bf44874b4f7c052671b845697d26c25eb5ee3826279a"
+        }
+      },
+      "reflection": "新增失败超过上限，淘汰",
+      "hash": "ebc10affdc13470335b14669069435840cae0f6759f2c0c54e3cc7f4be824dad",
+      "completed": 1797444275.3733473,
+      "source": "rules"
+    },
+    {
+      "plan": {
+        "action": "experiment",
+        "recipe": "fallback",
+        "reason": "降噪单独使用挽回 13 张但新增 42 张失败。保留基线输出，只重试拒读图。",
+        "hypothesis": "保留已有读码，仅对两次均拒读的图片追加轻度降噪和 2 倍放大",
+        "prediction": "读对数增加且误读不增加",
+        "falsification": "净增不足或新增失败、延迟超出任务上限"
+      },
+      "result": {
+        "request": {
+          "run": "vld171323601f64a34af58421c449ecbb5",
+          "ordinal": 3,
+          "recipe": "fallback",
+          "action": "experiment",
+          "version": "6e8f78d6ac939bafe95102b43ae2c25e690bfae5691645b1eefb8ef716a1c189"
+        },
+        "worker": "zxing-0.3",
+        "archive": "e4b8f9bffc7b6a416f8898fb9f43ee1e0da58c887827d5b4914b33d2e8420b22",
+        "score": {
+          "n": 528,
+          "correct": 523,
+          "reject": 5,
+          "wrong": 0,
+          "failures": {
+            "blur_2.2": 3,
+            "contrast_16": 2
+          },
+          "won": 13,
+          "lost": 0,
+          "recovered": [
+            "diagnostic_003_contrast_16",
+            "diagnostic_007_contrast_16",
+            "diagnostic_013_contrast_16",
+            "diagnostic_015_contrast_16",
+            "diagnostic_018_contrast_16",
+            "diagnostic_024_contrast_16",
+            "diagnostic_030_contrast_16",
+            "diagnostic_036_contrast_16",
+            "diagnostic_037_contrast_16",
+            "diagnostic_041_blur_2.2",
+            "diagnostic_044_contrast_16",
+            "diagnostic_045_contrast_16",
+            "diagnostic_046_contrast_16"
+          ],
+          "regressed": [],
+          "p95_ms": 0.96862,
+          "prediction_hash": "bc9694b2adf0b824d1ca4891af807c6e03ff699448c20c95deea5f36f6f1dcca"
+        },
+        "reference": {
+          "n": 528,
+          "correct": 510,
+          "reject": 18,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 14,
+            "blur_2.2": 4
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.89231,
+          "prediction_hash": "2b02fb8779ec76be1560bf44874b4f7c052671b845697d26c25eb5ee3826279a"
+        }
+      },
+      "reflection": "净增 +13 张，达到目标",
+      "hash": "1e3a69c77fdf945a92cf0a119cbeae2d9fc00f01c069b93dce12c24472f89756",
+      "completed": 1797444276.0741339,
+      "source": "rules"
+    },
+    {
+      "plan": {
+        "action": "verify",
+        "recipe": "fallback",
+        "reason": "开发指标已达标，冻结参数。复验结果不得用于再次选型",
+        "hypothesis": "候选改善可迁移到未参与选型的新编码",
+        "prediction": "独立解码逐样本一致，新编码仍满足全部门槛",
+        "falsification": "复算不一致或任何门槛未通过，保持原基线"
+      },
+      "result": {
+        "request": {
+          "run": "vld171323601f64a34af58421c449ecbb5",
+          "ordinal": 4,
+          "recipe": "fallback",
+          "action": "verify",
+          "version": "6e8f78d6ac939bafe95102b43ae2c25e690bfae5691645b1eefb8ef716a1c189"
+        },
+        "worker": "zxing-0.3",
+        "archive": "e4b8f9bffc7b6a416f8898fb9f43ee1e0da58c887827d5b4914b33d2e8420b22",
+        "score": {
+          "n": 528,
+          "correct": 527,
+          "reject": 1,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 1
+          },
+          "won": 8,
+          "lost": 0,
+          "recovered": [
+            "diagnostic_005_contrast_16",
+            "diagnostic_009_contrast_16",
+            "diagnostic_021_contrast_16",
+            "diagnostic_031_contrast_16",
+            "diagnostic_041_contrast_16",
+            "diagnostic_044_contrast_16",
+            "diagnostic_045_contrast_16",
+            "diagnostic_047_contrast_16"
+          ],
+          "regressed": [],
+          "p95_ms": 0.86229,
+          "prediction_hash": "584331babfaff3edf3088f5cd790700b663dbbcc25bf12f1ecb1a41fac802264"
+        },
+        "reference": {
+          "n": 528,
+          "correct": 510,
+          "reject": 18,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 14,
+            "blur_2.2": 4
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.99565,
+          "prediction_hash": "2b02fb8779ec76be1560bf44874b4f7c052671b845697d26c25eb5ee3826279a"
+        },
+        "fresh_archive": "e9e69fe9d6cb33c0d812e0d6ec8fa6670c2c53c818ce03a11edb5744a2ad5b6a",
+        "development": {
+          "n": 528,
+          "correct": 523,
+          "reject": 5,
+          "wrong": 0,
+          "failures": {
+            "blur_2.2": 3,
+            "contrast_16": 2
+          },
+          "won": 13,
+          "lost": 0,
+          "recovered": [
+            "diagnostic_003_contrast_16",
+            "diagnostic_007_contrast_16",
+            "diagnostic_013_contrast_16",
+            "diagnostic_015_contrast_16",
+            "diagnostic_018_contrast_16",
+            "diagnostic_024_contrast_16",
+            "diagnostic_030_contrast_16",
+            "diagnostic_036_contrast_16",
+            "diagnostic_037_contrast_16",
+            "diagnostic_041_blur_2.2",
+            "diagnostic_044_contrast_16",
+            "diagnostic_045_contrast_16",
+            "diagnostic_046_contrast_16"
+          ],
+          "regressed": [],
+          "p95_ms": 1.05645,
+          "prediction_hash": "bc9694b2adf0b824d1ca4891af807c6e03ff699448c20c95deea5f36f6f1dcca"
+        },
+        "fresh_base": {
+          "n": 528,
+          "correct": 519,
+          "reject": 9,
+          "wrong": 0,
+          "failures": {
+            "contrast_16": 9
+          },
+          "won": 0,
+          "lost": 0,
+          "recovered": [],
+          "regressed": [],
+          "p95_ms": 0.83708,
+          "prediction_hash": "3ce1a7c3a5bb7e42be8909294a7fdac7c9a245b9591b3f9c77daa2a2d9db7b82"
+        },
+        "consistent": true,
+        "passed": true
+      },
+      "reflection": "净增 +8 张，达到目标",
+      "hash": "772ce903d8c71e1fe090dfc88c997706153f9ddcffefc64a28be06fc346cbb28",
+      "completed": 1797444282.2947052,
+      "source": "harness"
+    }
+  ],
+  "intent": "",
+  "approved": false,
+  "collect_only": false,
+  "message": "新编码复验通过，可列为候选，尚未验证真实产线",
+  "stop": {
+    "action": "stop",
+    "recipe": "zoom2",
+    "reason": "新编码复验通过，可列为候选，尚未验证真实产线",
+    "hypothesis": "当前证据已到达研究边界",
+    "prediction": "保留证据并结束",
+    "falsification": "新数据或授权需另建委托"
+  },
+  "finished": 1797444282.2947268,
+  "live": false,
+  "validation_transport": "GCP subprocess, no IAP"
+}
