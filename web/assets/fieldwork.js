@@ -296,9 +296,10 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     macHead.append(
       macSwLabel,
       el('small', `上限：≤ ${pol.local_mac_max_minutes} 分钟 / ≤ ${pol.local_mac_max_trials} 轮候选`),
-      button('下载 adapter.py 模板', async () => {
+      button(state.context ? '按所选资料生成适配器草案' : '下载 adapter.py 模板', async () => {
         try {
-          const resp = await fetch('/api/research' + api + '/templates/adapter?revision=' + revision, { headers: { 'X-VisionLab': token } });
+          const resp = await fetch('/api/research' + api + '/templates/adapter?revision=' + revision +
+            (state.context ? '&packet=' + encodeURIComponent(state.context.id) : ''), { headers: { 'X-VisionLab': token } });
           if (!resp.ok) throw Error('模板下载失败');
           download(await resp.text(), 'text/x-python', 'adapter-' + item.id.slice(0, 12) + '.py');
         } catch (e) { fail(e); }
@@ -306,6 +307,11 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     );
     macPane.append(macHead);
 
+    if (item.governance_mode === 'copilot') {
+      macPane.append(el('p','辅助模式不会提交实验。编辑研究并批准模式修订后可运行。','v4-warn'));
+      colabPane.replaceChildren(); gcpPane.replaceChildren();
+      return;
+    }
     if (!pol.allow_local_mac) {
       macPane.append(el('p', '当前为默认硬约束状态：禁止在 Mac 上运行实验。打开上方开关即可授权本机运行轻量级验证或自定义适配器脚本。', 'v4-warn'));
     } else {
@@ -330,6 +336,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         '，记录指纹（不自动执行计划文本）');
       linkBox.hidden = true;
       const [macAuthBox, macAuth] = check('我已审阅此脚本并授权本次执行。独立进程仍有本机文件访问权限，请只运行可信脚本。');
+      let requestId = crypto.randomUUID();
       const runStatus = el('p', '', 'muted');
       const runBtn = button('在 Mac 本地运行轻量实验', async () => {
         if (!macAuth.checked) return;
@@ -338,7 +345,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         runBtn.disabled = true; error.textContent = '';
         try {
           const job = await researchAPI(api + '/run-local', {
-            revision, adapter: target, authorize_local: true,
+            revision, adapter: target, authorize_local: true, request_id: requestId,
             plan_id: linkPlan.checked && !linkBox.hidden ? chosenPlan.id : "",
           });
           state.localJob = job;
@@ -347,7 +354,10 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         } catch (e) { fail(e); runBtn.disabled = false; }
       }, 'primary');
       runBtn.disabled = true;
-      macAuth.onchange = () => runBtn.disabled = !macAuth.checked;
+      macAuth.onchange = () => {
+        if (macAuth.checked) requestId = crypto.randomUUID();
+        runBtn.disabled = !macAuth.checked;
+      };
 
       if (state.localJob && state.localJob.status !== 'idle') {
         const j = state.localJob;
@@ -357,7 +367,20 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
             ? `最近本地运行已完成：${j.adapter}（已自动导入实时大屏与轮后分析）`
             : `最近本地运行失败：${j.error || '请检查适配器脚本'}`;
       }
-      macPane.append(adapterSel, customPath, linkBox, macAuthBox, row(runBtn, runStatus));
+      if (state.localJob?.status === 'uncertain') {
+        const lost = state.localJob;
+        const [confirmBox, confirmed] = check('已核对原进程停止，保留证据并解除锁定，不重新运行。');
+        const release = button('确认中断', async () => {
+          if (!confirmed.checked) return;
+          try {
+            await researchAPI(api + '/run-local/' + lost.id + '/reconcile?revision=' + revision + '&confirmed_stopped=true', {});
+            await refresh();
+          } catch (e) { fail(e); }
+        });
+        macPane.append(runStatus, el('small','原时限 ' + new Date(lost.deadline*1000).toLocaleString() + ' 后可核对'), confirmBox, release);
+      } else {
+        macPane.append(adapterSel, customPath, linkBox, macAuthBox, row(runBtn, runStatus));
+      }
       macPane.append(el('small', `CLI 命令（需显式加开关）：python -m scripts.run_study --adapter validation/digits.py --project ${item.id} --revision ${revision} --out results --allow-local-mac`));
     }
 
@@ -497,13 +520,27 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       return;
     }
     save.disabled = false;
-    const label = () => el('p', t.contract.simulated ? '模拟示例 · 不计入研究成果' : t.origin + ' · 未独立复算', 'v4-warn');
+    const label = () => el('p', t.contract.simulated ? '模拟示例 · 不计入研究成果' : t.origin +
+      (item.human_override || t.contract.human_override ? ' · 人工覆写，不能认定通过独立复验' : ' · 未独立复算'), 'v4-warn');
     charts.replaceChildren(label(), telemetry.live(t, layout.value));
     const keys = telemetry.fields(t.rounds), key = metric.value;
     metric.replaceChildren(...keys.map(k => new Option(k, k)));
     metric.value = keys.includes(key) ? key : t.contract.metric;
     metric.hidden = !keys.length;
     after.replaceChildren(label(), telemetry.review(t, metric.value || t.contract.metric));
+    if (!t.contract.simulated) {
+      for (const r of t.rounds) {
+        for (const g of r.comparison?.violations || []) {
+          after.append(el('p', r.variant.key + ' · ' + g.metric + ' · ' +
+            (g.seed === 'mean' ? '均值' : '种子 ' + g.seed) + ' 未达标，实测 ' +
+            Number(g.actual.toPrecision(6)) + '，要求 ' + [g.lower == null ? '' : '≥ '+g.lower,
+              g.upper == null ? '' : '≤ '+g.upper].filter(Boolean).join(' 且 '), 'v4-warn'));
+        }
+      }
+      if (t.rounds.some(r => r.evidence?.accuracy_recomputed)) {
+        after.append(el('p','已按逐样本预测与标签复算对应轮次的准确率。样本来源仍需核实。','muted'));
+      }
+    }
     notifyStudioChanged();
   }
 

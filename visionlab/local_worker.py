@@ -34,13 +34,42 @@ def _child():
     )
     if (contract.project, contract.revision) != (spec["item"], spec["revision"]):
         raise ValueError("project or revision mismatch")
-    contract = contract.model_copy(
-        update={
+    from .acceptance import compile_rules
+    from .store import digest
+    import platform
+    from importlib.metadata import distributions
+
+    packages = sorted(
+        (pkg.metadata.get("Name", ""), pkg.version or "") for pkg in distributions()
+    )
+    environment = digest(
+        [
+            sys.version,
+            platform.system(),
+            platform.machine(),
+            platform.release(),
+            packages,
+        ]
+    )
+    contract = pipeline.Contract.model_validate(
+        {
+            **contract.model_dump(),
+            "environment_sha256": environment,
+            "checks": compile_rules(spec.get("rules", []), contract),
+            "human_override": contract.human_override
+            or spec.get("human_override", False),
             "adapter_sha256": spec["sha"],
             "max_trials": min(contract.max_trials, spec["trials"]),
             "plan_hash": "" if contract.simulated else spec.get("plan_hash", ""),
         }
     )
+    if spec.get("smoke"):
+        from .preflight import smoke
+
+        summary = smoke(module, contract, baseline, candidates, splits)
+        with open(spec["log"], "x", encoding="utf-8") as stream:
+            stream.write(json.dumps(summary) + "\n")
+        return
     with open(spec["log"], "x", encoding="utf-8", buffering=1) as stream:
         pipeline.drive(
             contract,

@@ -2,9 +2,48 @@
 
 始记于 2026-12-09　｜　[早期设计 v0.2](design-v0.2.md) · [HTML 阅读版](design-v0.2.html) · [启动与复现](runbook.md)
 
-[最新进展 · v0.4.3 第一批](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
+[最新进展 · v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
 
 本页按日期记录各阶段的设计思路、采用的方法、实际更新和验证结果。后续开发沿用这一记录方式。[产品立项](https://normanneumann.github.io/projects/visionlab/)介绍背景和功能展望，当前实施与验收依据见[产品设计流大纲](product-plan.md)。
+
+<a id="p044"></a>
+## v0.4.4 · P0 修复与原仓库验证（2026-12-17）
+
+**合入记录**　已在原仓库 `product/local-workbench` 应用 `VisionLabAgent-P0-v0.4.4.patch`。先保存从 `2cc8d5c` 到 v0.4.3 的本地源码、测试和文档基线，再叠加本轮修复。应用前核对旧文件及新增路径，应用后按补丁逐文件核对 Git 对象哈希，21 项全部匹配。下列结果来自原仓库复测。个人数据库、密钥、运行产物和演示文稿均未纳入提交。
+
+### 本次修改
+
+- 补记 [A 表复核](#p043)。A-31 的内置模拟模板即使被显式改写为 simulated=false，仍按已知模板特征排除。自定义日志的真实性仍须核验。
+- 真实任务书新增治理模式和审查问题。编辑研究时，提交带理由的字段差异，可选择任务书快照、同版资料、计划或非模拟运行作为依据。待审暂停新实验，审批原子签发下一版本，驳回保留原版本和人工覆写标记。原接口保留同内容版本和仅收紧预算的兼容路径。辅助模式阻止本机、云作业和旧循环提交。审批人按单用户工作台记为 local_user。
+- 新增 research_amendments、research_audit、research_local_runs 三张表，使用既有 SQLAlchemy 元数据建表。记录审批、预算收紧、本机执行授权和结果。本机请求编号绑定脚本、计划、版本和上限，回放相同请求返回原作业。重启后未决作业不自动重跑，原时限过后可人工确认进程停止并解锁。未传 request_id 的旧调用按新请求处理。
+- 任务书指标接入本机筛选与冻结复验，保留旧 guardrails 上限格式。Contract.checks 增加绝对值、差值和相对变化，支持均值及逐种子约束。相对变化使用正基线和小数比例，例如 0.10 表示 10%。候选可声明优先级、反证条件和针对指标，上轮未达标项影响后续排序。区分候选耗尽、轮次上限、未确认、基线差距、证据不足和人工覆写。
+- Manifest 校验样本、源图及批次，复验时核对样本与配对种子。分类回执可提交标签与预测供准确率复算。digits 实跑覆盖开发 225 条、封存 899 条，并记录环境、脚本、配置、模型与样本指纹。复算只能确认所提供数据内部一致，不能证明数据来源。
+- 选中资料后可生成带文件、行段和函数线索的适配器草案。草案保留待实现入口。新增静态检查和显式授权的开发集小样本试跑。试跑仅使用受信任的脚本，独立进程仍能访问同一账号可读的文件。
+
+### 原仓库验证（macOS · Python 3.13.5 · Node 26.14.0）
+
+| 命令或环境 | 结果 |
+|---|---|
+| python -B -m pytest -q -rs | 209 通过，4 项专用 MySQL 测试跳过，18.18 秒。含本轮新增的 20 项 Python 回归 |
+| node --test tests/*.test.cjs | 26 通过，含批准、驳回两项新增交互测试 |
+| node --check 逐个检查 web/assets/*.js | 18 个脚本全部通过 |
+| python -B -m scripts.benchmark | guard、mean、each、budget、reverse 共 5 项通过 |
+| scripts.preview_studio.build | 临时目录独立预览构建成功，58,906 字节 |
+| python -B -m scripts.check_adapter validation/digits.py --trusted-smoke | 基线和候选在相同 16 个开发样本上试跑，结果仅作自检 |
+| 真实浏览器 | 当前环境拒绝绑定本地回环端口。批准与驳回已覆盖 API 和 Node 交互测试，仍待真实浏览器端到端验收 |
+
+本机临时 MySQL 8.4 实例在初始化阶段崩溃，4 项数据库测试由仓库 CI 的独立 MySQL 服务执行。
+
+回归中曾发现直接调低常规预算被误拦截，已修正并增加兼容性测试。真实云端、GPU 和付费模型未调用。未启动后续批次，剩余范围见 [路线图验收表](roadmap.md#pause-044)。
+
+### 改动文件
+
+新增 visionlab/ 下的 governance.py、acceptance.py、preflight.py，以及 scripts/check_adapter.py、web/assets/charter.js、tests/test_charter.py、tests/charter.test.cjs。修改 visionlab/ 下的 research.py、studio.py、pipeline.py、local_worker.py、assistant.py、jobs.py、loop.py，以及 validation/digits.py、web/index.html、web/assets/ 下的 intake.js、research.js、fieldwork.js 和两份开发文档。合入时另更新 README 入口与测试记录。本次补丁未删除文件。
+
+<a id="p043"></a>
+## v0.4.3 · A 表第一批复核（2026-12-17）
+
+基于 2cc8d5c 后的本地未提交工作树（含未跟踪源码与测试），在独立目录用原项目虚拟环境复跑。Python `python -B -m pytest -q -rs` 通过 189 项，4 项需专用 MySQL 库而跳过。Node `node --test tests/*.test.cjs` 通过 24 项。包含真实 digits 与超时中断，模型和云调用使用替身。逐项范围见 [A 表](roadmap.md#p0-results)。未复制用户数据库、云配置或历史运行产物。
 
 ## 01　实验基础设施
 

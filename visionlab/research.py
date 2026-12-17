@@ -48,6 +48,21 @@ ledger = table(
 )
 
 
+amendments = table(
+    "research_amendments",
+    Column("item", String(64), index=True),
+    Column("revision", Integer, nullable=False),
+    Column("state", String(16), nullable=False),
+)
+audit = table("research_audit", Column("item", String(64), index=True))
+local_runs = table(
+    "research_local_runs",
+    Column("item", String(64), index=True),
+    Column("revision", Integer, nullable=False),
+    Column("active", String(64), nullable=True, unique=True),
+)
+
+
 class Rule(Strict):
     name: str = Field(min_length=1, max_length=256)
     unit: str = Field(default="", max_length=40)
@@ -92,6 +107,7 @@ class Record(Strict):
 
 
 class Study(Record):
+    governance_mode: Literal["copilot", "supervised", "autonomous"] = "supervised"
     question: str = Field(min_length=1, max_length=4000)
     repo: str = Field(default="", max_length=4000)
     data: str = Field(default="", max_length=4000)
@@ -351,7 +367,40 @@ def save(engine, spec):
                 data["project_revision"] = owner["revision"]
             values = dict(payload=data, revision=data["revision"])
             if spec.revision:
-                if find(db, spec.id)["kind"] != data["kind"]:
+                from .governance import lock_record, check_idle, pending
+
+                previous = lock_record(db, spec.id, spec.revision)
+                if study:
+                    check_idle(db, spec.id)
+                    if pending(db, spec.id, spec.revision):
+                        raise HTTPException(409, "有待审提案，请先处理。")
+                    prior = Study.model_validate(
+                        {k: previous[k] for k in Study.model_fields if k in previous}
+                    )
+                    if spec.token_budget_k and (
+                        not prior.token_budget_k
+                        or spec.token_budget_k < prior.token_budget_k
+                    ):
+                        from .governance import record
+
+                        record(
+                            db,
+                            spec.id,
+                            spec.revision,
+                            "reduce_budget",
+                            key,
+                            "applied",
+                            previous=prior.token_budget_k,
+                            limit=spec.token_budget_k,
+                        )
+                        prior = prior.model_copy(
+                            update={"token_budget_k": spec.token_budget_k}
+                        )
+                    if prior != spec or previous.get("human_override"):
+                        raise HTTPException(
+                            409, "任务书变更请提交修订提案，批准后签发新版本。"
+                        )
+                if previous["kind"] != data["kind"]:
                     raise HTTPException(409, "不能更改记录类型")
                 changed = db.execute(
                     items.update()
@@ -374,6 +423,7 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     from .assistant import model_router
     from .monitor import router as monitor_router
     from .jobs import router as job_router
+    from .governance import router as governance_router
 
     def authorize(x_visionlab: str = Header(default="")):
         guard(x_visionlab)
@@ -382,6 +432,7 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     if operations is None:
         operations = {}
     active_jobs = set()
+    api.include_router(governance_router(engine, active_jobs))
     api.include_router(monitor_router(engine, operations))
     api.include_router(job_router(engine, operations, active_jobs))
     api.include_router(model_router(engine, transport, secret_store, operations, active_jobs))
@@ -493,7 +544,15 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
                 active_loop = db.scalar(select(loops.c.id).where(loops.c.active == item))
                 busy = any(c.get("status") == "调用中" for c in
                            db.scalars(select(ledger.c.payload).where(ledger.c.item == item)))
-                if busy or active_loop or any(key[0] == item for key in active_jobs.copy()):
+                running = db.scalar(
+                    select(local_runs.c.id).where(local_runs.c.active == item)
+                )
+                if (
+                    running
+                    or busy
+                    or active_loop
+                    or any(key[0] == item for key in active_jobs.copy())
+                ):
                     raise HTTPException(409, "项目有运行中的任务，请等候结束或先取消。")
                 row.update(lifecycle=state, moved_at=time.time_ns() // 1_000_000)
             else:

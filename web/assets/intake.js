@@ -48,7 +48,8 @@ const intake = (() => {
       extras.append(field('实测值', value), field('基线值', base));
     }
     extras.append(minBox, maxBox);
-    if (fromCSV) extras.append(scopeBox);
+    if (!manual) extras.append(scopeBox);
+    if (kind === 'brief') scope.options[1].textContent = '逐种子判定';
     box.append(extras);
     function refresh() {
       const op = direction.value;
@@ -69,7 +70,7 @@ const intake = (() => {
     const number = input => input.disabled || input.value === '' ? null : input.valueAsNumber;
     box.rule = () => ({
       name: name.value.trim(), unit: unit.value.trim(), direction: direction.value,
-      min: number(min), max: number(max), each: fromCSV && !scopeBox.hidden && scope.value === 'each',
+      min: number(min), max: number(max), each: !manual && !scopeBox.hidden && scope.value === 'each',
       ...(manual ? { value: number(value), base: number(base) } : {}),
     });
     $(kind + '-rules').append(box);
@@ -113,13 +114,23 @@ const intake = (() => {
     study = item.id ? item : null;
     brief.reset();
     $('brief-title').textContent = study ? '编辑研究' : '新建研究';
-    $('save-brief').textContent = study ? '保存为新版本 (v' + (study.revision + 1) + ')' : '创建研究';
+    $('save-brief').textContent = study ? '提交修订提案' : '创建研究';
     const warnEl = $('brief-version-warn');
     if (warnEl) warnEl.hidden = !study;
+    $('revision-request').hidden = !study;
+    $('revision-reason').required = !!study;
+    const source = $('revision-evidence');
+    source.replaceChildren(new Option('当前任务书快照',''));
+    const active = $('overview').querySelector('.v4')?.record;
+    if (study && research.active()?.id === study.id) {
+      for (const [title, obj] of [['选中资料',active?.context],['选中计划',active?.plan],['选中运行',active?.trace]]) {
+        if (obj && !obj.contract?.simulated) source.add(new Option(title+' · '+obj.id.slice(0,12),obj.id));
+      }
+    }
     $('brief-error').textContent = '';
     $('brief-rules').replaceChildren();
     for (const f of brief.elements) {
-      if (f.name) f.value = item[f.name] ?? '';
+      if (f.name) f.value = item[f.name] ?? (f.name === 'governance_mode' ? 'supervised' : '');
     }
     for (const rule of item.rules || []) addRule('brief', rule);
     if (idea) brief.elements.question.value = idea;
@@ -143,7 +154,7 @@ const intake = (() => {
     finally { $(submit).disabled = false; }
   }
 
-  brief.onsubmit = event => {
+  brief.onsubmit = async event => {
     event.preventDefault();
     const data = Object.fromEntries([...new FormData(brief)].map(([k, v]) => [k, v.trim()]));
     if (!data.question) { $('brief-error').textContent = '请填写研究问题或工程需求。'; return; }
@@ -157,6 +168,21 @@ const intake = (() => {
         return;
       }
       data.token_budget_k = n;
+    }
+    if (study) {
+      const item = study, path = '/items/' + encodeURIComponent(item.id) + '/amendments';
+      const reason = $('revision-reason').value.trim();
+      const evidence = $('revision-evidence').value;
+      const changes = {...data, token_budget_k:data.token_budget_k ?? null, rules:rules('brief')};
+      $('save-brief').disabled = true;
+      try {
+        const evidence_id = evidence || (await researchAPI(path)).evidence_id;
+        await researchAPI(path, {revision:item.revision, evidence_id, reason, changes});
+        $('brief-editor').close();
+        research.open(item.id);
+      } catch (e) { $('brief-error').textContent = e.message; }
+      finally { $('save-brief').disabled = false; }
+      return;
     }
     save('/studies', { ...identity(study), ...data, rules: rules('brief') }, 'brief-editor', 'brief-error', 'save-brief');
   };

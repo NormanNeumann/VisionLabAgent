@@ -579,6 +579,7 @@ const research = (() => {
         resDetails.append(dl, el('p', '此处路径仅用于文字登记。实际资料检索请使用下方「资料与计划」。', 'muted'));
         charter.append(resDetails);
       }
+      charter.append(charterReview(item));
       canvas.append(charter);
 
       let copilotRef = null;
@@ -672,6 +673,7 @@ const research = (() => {
       sec1.append(el('h3', r.name + ' · v' + r.revision));
       addDetails(sec1, r);
     }
+    if (item.human_override) sec1.append(el('p', '该版本含人工覆写，不能认定为通过独立复验。', 'v4-warn'));
     target.append(sec1);
 
     // Keep selected materials separate from any independently imported trace.

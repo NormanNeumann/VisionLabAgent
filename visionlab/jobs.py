@@ -7,7 +7,7 @@ from typing import Literal
 import uuid
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import Field
-from . import gce, tracker
+from . import gce, tracker, governance
 from .store import digest
 from .monitor import current, links
 from .policy import Strict
@@ -33,9 +33,11 @@ def router(engine, operations=None, active_jobs=None):
     lock = threading.Lock()
     running = set()
 
-    def execute(args, token, item):
+    def execute(args, token, item, revision):
         try:
             require_gcp_enabled(engine)
+            with engine.connect() as db:
+                governance.require_execution(db, item, revision)
             gce.command(args)
         except Exception:
             # The runner records a sanitized failure in the project monitor.
@@ -85,6 +87,8 @@ def router(engine, operations=None, active_jobs=None):
             if target in running:
                 raise HTTPException(409, "该云主机已有作业，请等待结束")
             with engine.begin() as db:
+                governance.lock_record(db, item, spec.revision)
+                governance.require_execution(db, item, spec.revision)
                 current(db, item, spec.revision)
                 key = digest([item, spec.revision])
                 tracker.event(
@@ -111,7 +115,7 @@ def router(engine, operations=None, active_jobs=None):
             ),
             optimize=spec.optimize,
         )
-        background.add_task(execute, args, target, item)
+        background.add_task(execute, args, target, item, spec.revision)
         return dict(run=run)
 
     if operations is not None:

@@ -418,8 +418,16 @@ def context(db, item, question):
                     if linked and ctx and not any(p["hash"] == linked and p["packet"] == ctx["id"] for p in by_kind["plan"]):
                         raise HTTPException(409, "当前证据与运行所用计划不匹配。")
                     data["最近实验运行与轮后摘要"] = {
+                        "人工覆写": bool(
+                            record.get("human_override")
+                            or parsed["contract"].get("human_override")
+                        ),
                         "来源": raw_trace.get("origin", "历史导入，未经独立复算"),
-                        "关联": "计划指纹一致" if linked and pl else "独立运行，不能归因于所选计划",
+                        "关联": (
+                            "计划指纹一致"
+                            if linked and pl
+                            else "独立运行，不能归因于所选计划"
+                        ),
                         "run": parsed["run"],
                         "status": parsed["status"],
                         "contract": {
@@ -428,7 +436,11 @@ def context(db, item, question):
                             "tolerance": parsed["contract"]["tolerance"],
                             "cost": parsed["contract"].get("cost"),
                         },
-                        "outcome": parsed.get("outcome"),
+                        "outcome": (
+                            {"summary": "人工覆写，不能认定通过独立复验。"}
+                            if record.get("human_override")
+                            else parsed.get("outcome")
+                        ),
                         "rounds": [
                             {
                                 "phase": r["phase"],

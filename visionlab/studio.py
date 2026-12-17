@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from . import local_worker
+from . import local_worker, governance
+from .research import local_runs
 import sys
 import threading
 import time
@@ -53,6 +54,7 @@ class LocalRunRequest(Strict):
     revision: int = Field(ge=1)
     adapter: str = Field(min_length=1, max_length=500)
     authorize_local: bool = False
+    request_id: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$")
     plan_id: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
     max_trials: int | None = Field(default=None, ge=1, le=8)
     minutes: int | None = Field(default=None, ge=1, le=60)
@@ -535,12 +537,11 @@ def router(engine, model_access, active_jobs=None):
                     )
                 )
         failed_plans.sort(key=lambda x: -x["started"])
-        with local_lock:
-            local_job = local_jobs.get((item, revision))
+        local_job = run_local_status(item, revision)
         return {
             **{k: sorted(v, key=lambda x: -x["created"]) for k, v in data.items()},
             "failed_plans": failed_plans,
-            "local_job": local_job,
+            "local_job": local_job if local_job["status"] != "idle" else None,
         }
 
     @api.post("/trace")
@@ -565,12 +566,24 @@ def router(engine, model_access, active_jobs=None):
     @api.get("/trace/{key}")
     def trace(item: str, key: str, revision: int):
         with engine.connect() as db:
-            study(db, item, revision)
+            charter = study(db, item, revision)
             r = read(db, item, revision, key)
             if not r or "text" not in r:
                 raise HTTPException(404, "没有对应的实验日志")
         parsed = pipeline.parse(r["text"])
         origin = "模拟示例" if parsed["contract"]["simulated"] else r.get("origin", "历史记录，来源未核实")
+        if charter.get("human_override") and not parsed["contract"]["simulated"]:
+            parsed["human_override"] = True
+            if parsed["outcome"]:
+                parsed.update(
+                    status="人工覆写",
+                    stop_reason="human_override",
+                    outcome=dict(
+                        parsed["outcome"],
+                        stop_reason="human_override",
+                        summary="人工覆写，仅供参考，不能判定通过独立复验。",
+                    ),
+                )
         return dict(id=key, origin=origin, **parsed)
 
     @api.get("/templates/jsonl")
@@ -588,10 +601,19 @@ def router(engine, model_access, active_jobs=None):
         )
 
     @api.get("/templates/adapter")
-    def template_adapter(item: str, revision: int):
+    def template_adapter(item: str, revision: int, packet: str = ""):
+        from .preflight import draft
+
         with engine.connect() as db:
-            study(db, item, revision)
-        body = ADAPTER_TEMPLATE.format(project=item, revision=revision)
+            charter = study(db, item, revision)
+            context = read(db, item, revision, packet) if packet else None
+            if packet and (not context or "excerpts" not in context):
+                raise HTTPException(409, "请选择当前版本的证据包")
+        body = (
+            draft(charter, context)
+            if packet
+            else ADAPTER_TEMPLATE.format(project=item, revision=revision)
+        )
         return Response(
             body.encode("utf-8"),
             media_type="text/x-python",
@@ -635,7 +657,7 @@ def router(engine, model_access, active_jobs=None):
                 "硬约束拦截：当前未开启 Mac 本地轻量执行开关。请在「运行策略」中显式开启后再运行。",
             )
         with engine.connect() as db:
-            study(db, item, spec.revision)
+            charter = governance.require_execution(db, item, spec.revision)
             plan_hash = ""
             if spec.plan_id:
                 record = read(db, item, spec.revision, spec.plan_id)
@@ -663,14 +685,33 @@ def router(engine, model_access, active_jobs=None):
                 f"时限 ({max_minutes} 分钟) 超出本机轻量策略约束（≤ {pol['local_mac_max_minutes']} 分钟）。",
             )
         slot = (item, spec.revision)
-        run_token = uuid.uuid4().hex
+        run_token = digest([item, spec.revision, spec.request_id or uuid.uuid4().hex])
         adapter_sha = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
+        request_hash = digest(
+            [spec.model_dump(), adapter_sha, plan_hash, max_trials, max_minutes]
+        )
         with local_lock:
+            with engine.connect() as db:
+                prior_job = db.scalar(
+                    select(local_runs.c.payload).where(local_runs.c.id == run_token)
+                )
+            if prior_job:
+                if prior_job["request_hash"] != request_hash:
+                    raise HTTPException(409, "本次授权编号已用于不同的脚本或运行条件。")
+                if (
+                    prior_job["status"] == "running"
+                    and (item, run_token) not in active_jobs
+                ):
+                    return dict(
+                        prior_job, status="uncertain", error="原作业状态待核对。"
+                    )
+                return prior_job
             prev = local_jobs.get(slot)
             if prev and prev.get("status") == "running":
                 raise HTTPException(409, "当前研究版本已有本地实验正在运行，请等待完成。")
             job_state = dict(
                 id=run_token,
+                request_hash=request_hash,
                 status="running",
                 adapter=str(candidate_path.name),
                 adapter_sha256=adapter_sha,
@@ -679,25 +720,91 @@ def router(engine, model_access, active_jobs=None):
                 trace_id="",
                 error="",
                 platform=sys.platform,
+                deadline=time.time() + max_minutes * 60,
             )
+            try:
+                with engine.begin() as db:
+                    governance.lock_record(db, item, spec.revision)
+                    charter = governance.require_execution(db, item, spec.revision)
+                    db.execute(
+                        local_runs.insert().values(
+                            id=run_token,
+                            item=item,
+                            revision=spec.revision,
+                            active=item,
+                            payload=job_state,
+                        )
+                    )
+                    governance.record(
+                        db,
+                        item,
+                        spec.revision,
+                        "execute",
+                        run_token,
+                        "authorized",
+                        adapter_sha256=adapter_sha,
+                        trials=max_trials,
+                        minutes=max_minutes,
+                        mode=charter.get("governance_mode", "supervised"),
+                        plan=plan_hash,
+                    )
+            except IntegrityError:
+                raise HTTPException(
+                    409, "检测到重复提交或未核对的本地作业，未再次执行。"
+                ) from None
             active_jobs.add((item, run_token))
             local_jobs[slot] = job_state
+
+        def persist(finished=False):
+            with engine.begin() as db:
+                db.execute(
+                    local_runs.update()
+                    .where(local_runs.c.id == run_token, local_runs.c.active == item)
+                    .values(active=None if finished else item, payload=dict(job_state))
+                )
+                if finished:
+                    governance.record(
+                        db,
+                        item,
+                        spec.revision,
+                        "execute",
+                        run_token,
+                        job_state["status"],
+                        actor="worker",
+                        trace_id=job_state["trace_id"],
+                    )
 
         def worker():
             def publish(text):
                 saved = upsert_trace(item, spec.revision, text, local=True)
                 with local_lock:
-                    job_state["trace_id"] = saved["id"]
+                    if job_state["trace_id"] != saved["id"]:
+                        job_state["trace_id"] = saved["id"]
+                        persist()
 
             try:
                 with engine.connect() as db:
-                    study(db, item, spec.revision)
-                local_worker.run(dict(
-                    path=str(candidate_path), sha=adapter_sha, revision=spec.revision,
-                    item=item, trials=max_trials, seconds=max_minutes * 60, plan_hash=plan_hash,
-                ), publish)
-                with local_lock:
-                    job_state.update(status="completed", ended=time.time())
+                    governance.require_execution(db, item, spec.revision)
+                if (
+                    sys.platform == "darwin"
+                    and not get_execution_policy(engine)["allow_local_mac"]
+                ):
+                    raise ValueError("本机执行开关已关闭")
+                local_worker.run(
+                    dict(
+                        path=str(candidate_path),
+                        sha=adapter_sha,
+                        revision=spec.revision,
+                        item=item,
+                        trials=max_trials,
+                        seconds=max_minutes * 60,
+                        plan_hash=plan_hash,
+                        rules=charter["rules"],
+                        human_override=charter.get("human_override", False),
+                    ),
+                    publish,
+                )
+                final = dict(status="completed", ended=time.time())
             except Exception as exc:
                 detail = str(exc)[:240]
                 if job_state["trace_id"]:
@@ -712,25 +819,88 @@ def router(engine, model_access, active_jobs=None):
                             publish(prior["text"] + end.model_dump_json(exclude_defaults=True) + "\n")
                     except Exception:
                         detail += "。末条回执写入失败，保留上次快照。"
-                with local_lock:
-                    job_state.update(status="failed", ended=time.time(), error=detail)
+                final = dict(status="failed", ended=time.time(), error=detail)
 
-            finally:
-                active_jobs.discard((item, run_token))
+            with local_lock:
+                job_state.update(final)
+                try:
+                    persist(finished=True)
+                finally:
+                    active_jobs.discard((item, run_token))
 
         try:
             threading.Thread(target=worker, daemon=True).start()
         except RuntimeError:
             active_jobs.discard((item, run_token))
             job_state.update(status="failed", ended=time.time(), error="无法启动工作线程")
+            persist(finished=True)
             raise HTTPException(503, job_state["error"]) from None
-        return job_state
+        with local_lock:
+            return dict(job_state)
+
+    @api.post("/run-local/{token}/reconcile")
+    def reconcile(
+        item: str, token: str, revision: int, confirmed_stopped: bool = False
+    ):
+        if not confirmed_stopped:
+            raise HTTPException(403, "需先确认原进程已停止。")
+        with local_lock, engine.begin() as db:
+            governance.lock_record(db, item, revision)
+            job = db.scalar(
+                select(local_runs.c.payload).where(
+                    local_runs.c.id == token,
+                    local_runs.c.item == item,
+                    local_runs.c.revision == revision,
+                    local_runs.c.active == item,
+                )
+            )
+            if not job or (item, token) in active_jobs or time.time() < job["deadline"]:
+                raise HTTPException(409, "未到时限、作业仍在运行或已经核对。")
+            job.update(
+                status="failed",
+                ended=time.time(),
+                error="进程中断，人工确认已停止。保留回执，未重新提交。",
+            )
+            db.execute(
+                local_runs.update()
+                .where(local_runs.c.id == token)
+                .values(payload=job, active=None)
+            )
+            governance.record(
+                db,
+                item,
+                revision,
+                "reconcile",
+                token,
+                "interrupted",
+                trace_id=job["trace_id"],
+            )
+        return job
 
     @api.get("/run-local/status")
     def run_local_status(item: str, revision: int):
         with engine.connect() as db:
             study(db, item, revision)
         with local_lock:
-            return local_jobs.get((item, revision)) or dict(status="idle")
+            local = local_jobs.get((item, revision))
+            if local:
+                return dict(local)
+        with engine.connect() as db:
+            latest = max(
+                db.scalars(
+                    select(local_runs.c.payload).where(
+                        local_runs.c.item == item, local_runs.c.revision == revision
+                    )
+                ),
+                key=lambda x: x["started"],
+                default=None,
+            )
+        if latest and latest["status"] == "running":
+            return dict(
+                latest,
+                status="uncertain",
+                error="原工作进程状态未知，请核对运行记录，未自动重试。",
+            )
+        return latest or dict(status="idle")
 
     return api

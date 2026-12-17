@@ -19,15 +19,16 @@
   <script defer src="/assets/endpoints.js?v=agent-1"></script>
   <script defer src="/assets/markdown.js?v=7"></script>
   <script defer src="/assets/models.js?v=7"></script>
-  <script defer src="/assets/intake.js?v=7"></script>
+  <script defer src="/assets/intake.js?v=8"></script>
   <script defer src="/assets/telemetry.js?v=7"></script>
-  <script defer src="/assets/fieldwork.js?v=7"></script>
+  <script defer src="/assets/fieldwork.js?v=8"></script>
   <script defer src="/assets/validation.js?v=7"></script>
   <script defer src="/assets/loop.js?v=7"></script>
   <script defer src="/assets/governance_demo.js?v=7"></script>
   <script defer src="/assets/dashboard.js?v=7"></script>
   <script defer src="/assets/evidence.js?v=7"></script>
-  <script defer src="/assets/research.js?v=7"></script>
+  <script defer src="/assets/charter.js"></script>
+  <script defer src="/assets/research.js?v=8"></script>
   <script defer src="/assets/workbench.js?v=7"></script>
 </head>
 <body>
@@ -252,7 +253,7 @@
   <form id="brief-form">
     <div class="row"><h2 id="brief-title">新建研究</h2><button type="button" data-close="brief-editor" class="iconbtn" data-icon="close" aria-label="关闭"></button></div>
     <div id="brief-version-warn" class="version-warn" hidden>
-      <strong>版本隔离提示：</strong>保存修改将递增至下一版本（vN+1）。旧版本的资料检索片段、三阶段计划与对话会按版本隔离保留，新版本需重新检索资料或开启新对话。
+      <strong>版本隔离提示：</strong>提交提案后暂停新实验。批准后签发下一版本（vN+1），驳回则记录人工覆写。旧版本的资料检索片段、三阶段计划与对话会按版本隔离保留，新版本需重新检索资料或开启新对话。
     </div>
     <label>研究问题或工程需求 <span class="required">必填</span>
       <textarea name="question" required maxlength="4000" rows="3" placeholder="要解释什么现象、验证哪个假设，或解决什么生产问题？"></textarea>
@@ -261,8 +262,20 @@
       <label>项目名称<input name="name" maxlength="120" placeholder="留空时从问题中提取标题"></label>
       <label>跨版本常规预算（k tokens，选填，含输入及委派）<input name="token_budget_k" type="number" min="1" max="5000" step="1" placeholder="例如 100（重试超额不计入）"></label>
     </div>
+    <label>治理模式
+      <select name="governance_mode">
+        <option value="copilot">辅助 · 只提供建议，不提交实验</option>
+        <option value="supervised" selected>半自动 · 授权单次运行，修订需批准</option>
+        <option value="autonomous">预授权 · 沿用单次运行上限，修订需批准</option>
+      </select>
+    </label>
+    <div id="revision-request" hidden>
+      <label>修订依据<select id="revision-evidence"></select></label>
+      <label>修订理由<input id="revision-reason" maxlength="1000" placeholder="哪项证据会改变实验设计？"></label>
+    </div>
     <div class="block-heading"><h3>验收标准</h3><button type="button" class="quiet" data-add="brief" data-icon="plus">添加指标</button></div>
     <textarea name="criteria" aria-label="验收标准" rows="2" maxlength="4000" placeholder="哪些证据能回答问题？可以只描述复验方法，稍后再补充数值目标。"></textarea>
+    <small>本机运行按适配器返回的原始数值判定。请使用完全一致的指标名和量纲。留空阈值的越高或越低越好指标要求不劣于基线。</small>
     <div id="brief-rules"></div>
     <details id="resources" class="assets">
       <summary>资料与运行条件 <span>选填</span></summary>

@@ -15,6 +15,7 @@ from pydantic import Field
 from . import gce, loop_transport, tracker
 from .store import digest, ROOT
 from .quota import register
+from . import governance
 from .research import find, links, loops, ledger, get_execution_policy, require_gcp_enabled
 from .policy import Strict
 from .loop_contract import Mandate, decide_with_team, checked
@@ -212,6 +213,14 @@ def router(engine, model_access=None):
         with engine.connect() as db:
             return find(db, r["item"])["revision"] == r["spec"]["revision"]
 
+    def blocked(r):
+        with engine.connect() as db:
+            try:
+                governance.require_execution(db, r["item"], r["spec"]["revision"])
+            except HTTPException:
+                return True
+        return False
+
     def boundary(r, allow_collect=False):
         if r["intent"] == "cancel":
             finalize(
@@ -225,6 +234,10 @@ def router(engine, model_access=None):
             finalize(r, "expired", "任务时限已到，保留部分证据，不再发起动作。")
         elif r["status"] != "paused" and not get_execution_policy(engine)["gcp_enabled"]:
             r.update(status="paused", message="GCP 已锁定，已暂停后续动作。", intent="")
+        elif blocked(r):
+            r.update(
+                status="paused", message="任务书限制执行，已暂停后续动作。", intent=""
+            )
         elif r["intent"] == "pause":
             r.update(
                 status="paused", message="已在动作边界暂停，任务计时继续。", intent=""
@@ -454,6 +467,8 @@ def router(engine, model_access=None):
                     )
                 try:
                     require_gcp_enabled(engine)
+                    with engine.connect() as db:
+                        governance.require_execution(db, item, r["spec"]["revision"])
                     raw = loop_transport.perform(r)
                 except Exception as exc:
                     with lock:
@@ -569,7 +584,7 @@ def router(engine, model_access=None):
                     ):
                         raise HTTPException(409, "请求编号冲突")
                     return view(existing)
-                study = find(db, item)
+                study = governance.require_execution(db, item, spec.revision)
                 if study["kind"] != "study" or study["revision"] != spec.revision:
                     raise HTTPException(409, "请打开当前研究项目版本")
             with engine.connect() as db:
@@ -609,7 +624,13 @@ def router(engine, model_access=None):
             )
             try:
                 with engine.begin() as db:
-                    if find(db, item)["revision"] != spec.revision:
+                    governance.lock_record(db, item, spec.revision)
+                    if (
+                        governance.require_execution(db, item, spec.revision)[
+                            "revision"
+                        ]
+                        != spec.revision
+                    ):
                         raise HTTPException(409, "研究版本已变化")
                     db.execute(
                         loops.insert().values(
@@ -669,6 +690,8 @@ def router(engine, model_access=None):
             a = spec.action
             if a not in ("pause", "cancel"):
                 require_gcp_enabled(engine)
+                with engine.connect() as db:
+                    governance.require_execution(db, item, r["spec"]["revision"])
             if job in live:
                 if a not in ("pause", "cancel") or r["intent"] == "cancel":
                     raise HTTPException(409, "正在运行，请等待当前动作完成")
