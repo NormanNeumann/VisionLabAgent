@@ -81,11 +81,38 @@ def test_study_monitor_mysql(engine, monkeypatch, tmp_path):
         assert c.get(url + "?revision=1").json()["best"] == [1, 0.34]
 
 
-def test_loop_checkpoint_mysql(engine, monkeypatch, tmp_path):
+@pytest.fixture
+def isolated_execution_policy(engine):
+    """Restore the dedicated schema's policy even when a checkpoint assertion fails."""
+    from sqlalchemy import select
+    from visionlab.research import settings
+    from visionlab.store import meta
+
+    meta.create_all(engine)
+
+    policy = settings.c.id == "execution_policy"
+    with engine.begin() as db:
+        original = db.execute(select(settings).where(policy)).mappings().first()
+        db.execute(settings.delete().where(policy))
+    try:
+        yield
+    finally:
+        with engine.begin() as db:
+            db.execute(settings.delete().where(policy))
+            if original is not None:
+                db.execute(settings.insert().values(**original))
+
+
+def test_loop_checkpoint_mysql(engine, monkeypatch, tmp_path, isolated_execution_policy):
     """Dry planning on the dedicated test schema. Never contacts Compute Engine."""
     from fastapi.testclient import TestClient
     from fastapi import FastAPI
-    from visionlab import research, loop, gce
+    from visionlab import research, loop, gce, loop_transport
+
+    def unexpected_transport(*args, **kwargs):
+        pytest.fail("dry checkpoint test attempted cloud transport")
+
+    monkeypatch.setattr(loop_transport, "perform", unexpected_transport)
 
     monkeypatch.setenv("VL_DB", str(tmp_path / "monitor.sqlite"))
     item = uuid.uuid4().hex
@@ -98,6 +125,12 @@ def test_loop_checkpoint_mysql(engine, monkeypatch, tmp_path):
         vm="vl-test", authorize_upload=True, mode="step",
     )
     with TestClient(api) as c:
+        assert c.post(base, json=spec).status_code == 403
+        with engine.begin() as db:
+            db.execute(research.settings.insert().values(
+                id="execution_policy",
+                payload=research.ExecutionPolicy(gcp_enabled=True).model_dump(),
+            ))
         assert c.post(base, json=spec).status_code == 202
         path = base + "/vl" + spec["id"]
         run = c.get(path).json()

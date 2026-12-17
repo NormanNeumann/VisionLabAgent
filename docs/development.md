@@ -34,6 +34,8 @@
 
 本机临时 MySQL 8.4 实例在初始化阶段崩溃，4 项数据库测试由仓库 CI 的独立 MySQL 服务执行。
 
+**CI 复核**　[首次检查](https://github.com/NormanNeumann/VisionLabAgent/actions/runs/50009801648) 中 212 项通过，旧循环检查点测试因未显式授权而收到 403。已更新 `tests/test_mysql.py`，先验证默认拒绝，再仅向专用测试库写入授权并复查 202、冲突与取消。测试结束恢复原策略，若触发真实云传输则立即失败。临时 SQLite 库已覆盖无原策略和已有策略两种情况。最终 MySQL 结果见 [VisionLab checks](https://github.com/NormanNeumann/VisionLabAgent/actions/workflows/checks.yml?query=branch%3Aproduct%2Flocal-workbench)。
+
 回归中曾发现直接调低常规预算被误拦截，已修正并增加兼容性测试。真实云端、GPU 和付费模型未调用。未启动后续批次，剩余范围见 [路线图验收表](roadmap.md#pause-044)。
 
 ### 改动文件
