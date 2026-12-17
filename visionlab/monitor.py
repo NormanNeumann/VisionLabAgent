@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from .store import ROOT, digest, act_events
 from .policy import Strict
 from .research import find, links, ledger
+from .quota import totals
 
 
 def sources():
@@ -129,13 +130,15 @@ def router(engine, operations=None):
     def status(item: str, revision: int):
         with engine.connect() as db:
             binding = current(db, item, revision)
-            calls = list(
-                db.scalars(
-                    select(ledger.c.payload).where(
+            quota = totals(db, find(db, item).get('project') or item)
+            calls = [
+                {**{k: v for k, v in payload.items() if k != "completed_hops"}, "id": row_id}
+                for row_id, payload in db.execute(
+                    select(ledger.c.id, ledger.c.payload).where(
                         ledger.c.item == item, ledger.c.revision == revision
                     )
                 )
-            )
+            ]
             task, sep, version = binding["run"].rpartition(".v")
             actions = []
             if sep and version.isdecimal() and len(version) < 10:
@@ -154,7 +157,7 @@ def router(engine, operations=None):
         try:
             result = sample(binding)
             result.update(
-                choices=list(available()),
+                quota=quota, choices=list(available()),
                 actions=actions,
                 calls=sorted(calls, key=lambda x: x["started"]),
             )

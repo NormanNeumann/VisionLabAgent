@@ -14,7 +14,8 @@ from pydantic import Field
 
 from . import gce, loop_transport, tracker
 from .store import digest, ROOT
-from .research import find, links, loops, ledger
+from .quota import register
+from .research import find, links, loops, ledger, get_execution_policy, require_gcp_enabled
 from .policy import Strict
 from .loop_contract import Mandate, decide_with_team, checked
 from .loop_policy import (
@@ -222,6 +223,8 @@ def router(engine, model_access=None):
             finalize(r, "stale", "项目已更新，不在新版本下继续执行或采纳。")
         elif time.time() >= r["deadline"] and not allow_collect:
             finalize(r, "expired", "任务时限已到，保留部分证据，不再发起动作。")
+        elif r["status"] != "paused" and not get_execution_policy(engine)["gcp_enabled"]:
+            r.update(status="paused", message="GCP 已锁定，已暂停后续动作。", intent="")
         elif r["intent"] == "pause":
             r.update(
                 status="paused", message="已在动作边界暂停，任务计时继续。", intent=""
@@ -279,15 +282,12 @@ def router(engine, model_access=None):
             route=spec["route"],
             usage={},
         )
+        entry.update(id=call_id, limit_k=model_access.role_limit(role))
         with engine.begin() as db:
-            db.execute(
-                ledger.insert().values(
-                    id=call_id, item=r["item"], revision=spec["revision"], payload=entry
-                )
-            )
+            register(db, r["item"], spec["revision"], entry, prompt, system)
         start = time.monotonic()
         try:
-            answer = model_access(spec["route"], prompt, system, role)
+            answer = model_access(spec["route"], prompt, system, role, limit_k=entry["limit_k"])
             entry.update(
                 model=answer["model"],
                 usage=answer["usage"],
@@ -453,6 +453,7 @@ def router(engine, model_access=None):
                         detail=r["pending"]["reason"],
                     )
                 try:
+                    require_gcp_enabled(engine)
                     raw = loop_transport.perform(r)
                 except Exception as exc:
                     with lock:
@@ -550,6 +551,7 @@ def router(engine, model_access=None):
 
     @api.post("", status_code=202)
     def start(item: str, spec: Mandate, background: BackgroundTasks):
+        require_gcp_enabled(engine)
         if not spec.authorize_upload or spec.project != gce.PROJECT:
             raise HTTPException(403, "需明确授权当前项目与运行目标")
         try:
@@ -665,6 +667,8 @@ def router(engine, model_access=None):
             if r["seq"] != spec.seq or r["status"] in TERMINAL:
                 raise HTTPException(409, "运行已结束或进度已变化")
             a = spec.action
+            if a not in ("pause", "cancel"):
+                require_gcp_enabled(engine)
             if job in live:
                 if a not in ("pause", "cancel") or r["intent"] == "cancel":
                     raise HTTPException(409, "正在运行，请等待当前动作完成")

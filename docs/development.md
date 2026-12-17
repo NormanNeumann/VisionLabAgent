@@ -2,7 +2,7 @@
 
 始记于 2026-12-09　｜　[早期设计 v0.2](design-v0.2.md) · [HTML 阅读版](design-v0.2.html) · [启动与复现](runbook.md)
 
-[最新进展 · v0.3](#v03)　｜　[验收与复现](v0.3.md)
+[最新进展 · v0.4.3 第一批](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
 
 本页按日期记录各阶段的设计思路、采用的方法、实际更新和验证结果。后续开发沿用这一记录方式。[产品立项](https://normanneumann.github.io/projects/visionlab/)介绍背景和功能展望，当前实施与验收依据见[产品设计流大纲](product-plan.md)。
 
@@ -227,3 +227,193 @@ PaDiM 和 PatchCore 支持开发分数层面的模型、阈值选择与消融，
 T4 创建请求配置 25 分钟自动停机并保留磁盘。前 13 次新增尝试明确返回容量不足，后续控制台连接中断，未确认最终分配、停机、磁盘或赠金抵扣情况。云端 CPU 复验不能证明专用实例的 GPU 或 IAP 链路已验证。
 
 [完整验收记录](v0.3.md) · [首次运行](evidence/vl03-first-run.json) · [冻结复验](evidence/vl03-confirmed.json) · [追加五组](evidence/vl03-replicates.json) · [云端运行手册](gce.md)
+
+
+<a id="v04"></a>
+
+## 2026-12-17 · v0.4 开发预览
+
+**本版目标**是让研究者从自己的问题和资料出发，走完一次有证据可核对的研究。建筑分割、工业读码和螺钉质检用于检验流程。代表案例只要能在约定容差内复现上游结果、验证不同方法达到相近或更好的质量，或在满足质量要求时降低开销，即可结束该案例。另行记录全过程是否需要人工干预。
+
+### 工作台变化
+
+- **新建研究**从研究问题开始。研究项目内新增「资料与计划」「实时大屏」「轮后分析」。原有 ZXing 委托与 GCP 接口收进「验证案例与保留接口」，暂停云端联调。
+- **资料与计划**支持选择脱敏文本或授权只读检索公开 GitHub 仓库。按项目版本保存命中片段、文件名与行号，仓库资料保留提交号。用户可先检查片段，再授权模型生成计划。每一步列出预期、否决条件和引用，缺失的依据单独列出。
+- **实时大屏**根据日志中的数值指标自动绘图，支持自动、单列、双列布局与展开查看。可以导入 JSONL 快照，支持文件访问的浏览器还可每两秒检查一次选定文件。跨机器使用时，日志需要先同步到浏览器可读的位置。
+- **轮后分析与报告**按数据分区比较各轮结果，展示假设、参数、耗时、约束和相对基线的变化。实验报告只关联指纹匹配的计划。独立实验机的报告补充了研究问题、预期、否决条件、引用位置与待核实项。
+
+### 执行与排障
+
+独立 Linux 实验机可以根据开发结果选择已登记的候选，在允许范围内调整数值参数，再冻结配置并独立复验。若没有合格候选，仅复核原始基线。执行入口需预先审阅，当前不自动执行陌生仓库代码或模型新写的结构。
+
+| 问题 | 调整与结果 |
+|---|---|
+| 复验从结果事件读到空配置 | 改用该轮开始时登记的配置，核对候选、参数和复验分区。中断日志不会产生通过结论 |
+| 首次检索超分辨率项目时漏掉 PSNR 计算 | 增加指标缩写、源码标识符和命令参数检索。发现默认测试批量为 10，示例为 100，按批计算后再平均可能影响 PSNR。后续应先固定预测验证评测口径 |
+| 部分采样缺少某项指标，折线仍跨过缺口 | 在缺失处断开该指标的曲线，保留其他指标与真实的零值 |
+
+### 验证范围
+
+| 证据 | 本轮结果 | 仍待验证 |
+|---|---|---|
+| 自动化检查 | 133 项 Python 定向检查、13 项 JavaScript 检查通过。另有 3 项涉及实验计算的测试未执行 | 真实模型驱动新实验，记录首次需要人工介入的位置 |
+| 跨模块联调 | 用模拟模型与受控回执走通检索、计划、选型、增量日志导入、冻结复验和报告 | 新实验的复现精度、效率收益和全程自主性 |
+| 陌生项目走查 | 从 GitHub 连接器取得 PyTorch 超分辨率项目 7 份真实资料，使用工作台检索，由开发助手推理。校验了引用编号 | 工作台直连公开仓库与真实模型的完整流程，以及引用是否充分支持结论 |
+| 历史数据预览 | 脚本检查覆盖 6 组训练记录、5 种读码指标、5 轮对比。两个项目分别展示 | 真实浏览器排版、交互与首次使用体验 |
+
+本轮未启动 GCP、未调用付费模型，也未在 Mac 上执行新训练。示例库展示已有记录。真实模型全自动运行新实验的验收仍然开放。
+
+### 首次用户试用 · 待反馈
+
+先让试用者自行完成一个研究任务，再核对其理解。重点记录首次卡住的位置、当时预期、界面实际反馈、是否需要帮助，以及能否分辨历史回放、研究建议和实际运行结果。因缺少授权、数据或实验机而未尝试的步骤单列为「未验证」。
+
+[实现说明与待验收项](v0.4.md) · [陌生项目资料走查](../validation/super-resolution-review.json)
+
+
+<a id="v041"></a>
+
+## 2026-12-17 · v0.4.1 工作台重构、执行开关与统一额度机制
+
+### 背景与驱动原因
+
+基于 [首次用户体验测试报告（CV 研究者视角）](visionlab_ux_test_report.md) 的实测结果，v0.4 预览版存在三类核心阻断与体验断层：① Mac 端执行被硬拦截且缺少界面运行入口与 JSONL 协议示例；② 默认主模型触顶固定 `2400` 输出上限失败后触发 HTTP 409 重试死锁且隐藏报错原因；③ 新旧监控面板与 GCP 保留入口在同页堆叠，「资料与计划」「研究对话」「实验报告」上下文割裂且对话/报告未渲染 Markdown。本轮围绕三项产品决策完成后端机制升级与前端全面重构。
+
+### 一、执行环境硬约束开关（Mac 本地轻量 / Google Colab GPU / 保留 GCP）
+
+所有计算环境继续保持**服务端硬约束**，默认关闭防误触发，但统一收敛为持久化策略（SQLite `model_settings` 表 `id = "execution_policy"`），可在顶栏状态胶囊、「设置与模型」与研究页内直接开关：
+
+| 环境策略 | 默认状态 | 硬约束与能力说明 |
+|---|---|---|
+| **Mac 本地轻量执行** (`allow_local_mac`) | 关闭（锁定） | 开启后允许在 macOS 运行轻量实验，服务端强制校验单次时限（`local_mac_max_minutes`，1–60 分钟，默认 10）与候选轮次上限（`local_mac_max_trials`，1–8 轮，默认 3）。UI 支持选择内置 `validation/digits.py` 或人工审阅过的本地 `.py` 适配器，勾选授权后直跑并实时回写 JSONL 至大屏。CLI 同步新增 `--allow-local-mac` 显式开关。 |
+| **Google Colab GPU** (`colab_enabled` / `colab_gpu`) | 关闭（默认 `T4`） | 支持在 `T4` / `A100` / `CPU` 间切换。开启后可下载仓库内 3 份 `.ipynb` 模板（PaDiM / PatchCore / ZXing），并生成内嵌 `torch.cuda.get_device_name(0)` 硬件断言与 JSONL 自动下载的一键 Colab 执行单元。 |
+| **GCP 云端计算** (`gcp_enabled`) | 关闭（暂缓保留） | 完整保留原有 GCE 实例查询、配额检查、PaDiM/PatchCore/ZXing 提交与 v0.3 自主读码闭环入口；策略显式锁定为关闭时，`/gce/quota`、`/runtime/instances` 与 `/items/{item}/run` 均返回 `403` 防误操作，后续成熟版可一键解锁恢复。 |
+
+### 二、统一 `k tokens` 合并额度与权限隔离二次确认重试
+
+- **推理与输出合并限额（单位 `k tokens`，范围 `1–32`）**：不再拆分推理额度与正文输出额度，单次调用统一以 `limit = limit_k * 1000` 传入模型服务（`max_output_tokens` / `max_completion_tokens` / `max_tokens` / `maxOutputTokens`）。
+- **分阶段推荐预设**（可在「设置与模型」全局调整、一键「恢复推荐额度」或「全部跟随默认连接」，并支持在计划生成与对话发送前逐次微调）：
+
+| 任务类型 | 阶段 | 推荐额度 |
+|---|---|---:|
+| 长文本推理 | `plan`（三阶段研究计划） | `8 k` |
+| 长文本推理 | `strict` / `research` / `verify` / `write` / `implement` | `6 k` |
+| 中等分析 / 主控协调 | `literature` / `training` / `review` / `main` | `4 k` |
+| 短对话输出 | `clarify`（需求澄清） | `2 k` |
+
+- **项目级常规预算**：`Study` 新增选填 `token_budget_k`（1–5000 k tokens），常规调用前校验是否超限，在「用量与预算」展示进度条与输入/输出细分。
+- **失败调用显式二次确认重试（`RetryConfirmation`）**：
+  - 未经二次确认的重复提交继续返回 `409`（保持幂等防重）；
+  - 仅对**当前 `(item, revision)`**、匹配操作类型/证据包/阶段且 **`status == "失败"`** 的账本记录开放重试（`完成` / `调用中` 或跨项目/跨版本一律拦截返回 `403`/`404`/`409`）；
+  - 请求必须携带与账本记录一致的 `confirmed_reason`（不匹配返回 `422`）以及显式风险确认 `ack_overage_risk: true`（未确认返回 `403`）；
+  - 重试记录独立落账（`is_retry=true`、`retry_of=<failed_call_id>`、`excluded_from_quota=true`），**不计入本研究的常规 Token 额度限制**，在「用量与预算」与「实验报告」中单独列示为「重试超额 Token（不计入额度）」。
+
+### 三、前端全面重构与上下文/体验打通
+
+- **信息架构重组**：研究详情页收敛为「精简研究目标约束条 + 5 标签统一工作流（资料与计划 / 实验执行与实时大屏 / 轮后分析 / 参考实验 / 活动与账本）+ 右侧可展开阅读的研究对话」。旧版 SQLite 采集大屏收进「活动与账本 → 旧版采集监控」，GCP 保留入口收进「实验执行与实时大屏 → GCP 云端计算（保留）」。
+- **零依赖安全 Markdown 渲染**：新增 [markdown.js](../web/assets/markdown.js)（纯 DOM 构造，零 `innerHTML`，完全符合现有 CSP），统一渲染「研究对话」与「实验报告」中的标题、加粗、行内代码、代码块、列表、引用与 GFM 表格；统一全站日期格式为 `YYYY/MM/DD HH:mm:ss` 与智能小数精度展示。
+- **全链路上下文打通**：
+  - 资料检索（[grounding.py](../visionlab/grounding.py)）补齐 `.json`/`.cfg`/`.ini`/`.sh` 扩展名，支持粘贴完整 GitHub URL 自动归一化为 `owner/repo[/subpath]`，并扩充训练/特征/损失关键词召回核心代码段；
+  - 「研究对话」（[assistant.py](../visionlab/assistant.py) `Question`）新增 `include_studio_evidence`、`include_studio_plan`、`include_studio_trace`，前端检测到对应产物后自动勾选带入；
+  - 「实验报告」纳入 v0.4 三阶段研究计划、待核实项、引用来源、轮后运行摘要、参考实验达标表格、Markdown 对话与常规/重试超额 Token 账本摘要。
+- **全站体验与生命周期修复**：新增研究/参考实验删除接口（`DELETE /api/research/items/{item}`）及项目库搜索、达标徽章；编辑研究新增版本隔离预警；CSV 导入继承变化量指标时自动切至「对比两组结果」并智能预选分组/配对列；计划引用编号改为横向 pill；修复 `#models` 深链、顶栏返回工作台、示例库互斥切换及 `/favicon.ico` 404。
+
+### 四、接口与文件维护清单
+
+| 类型 | 路径 / 端点 | 用途 |
+|---|---|---|
+| 后端新增接口 | `GET/POST /api/research/execution-policy` | 读写 Mac 本地 / Colab GPU / GCP 硬约束开关 |
+| 后端新增接口 | `POST /api/research/items/{item}/studio/run-local`、`GET .../run-local/status` | 受策略保护的 Mac 本地轻量实验执行与状态轮询 |
+| 后端新增接口 | `GET /api/research/items/{item}/studio/colab`、`GET /api/research/notebooks/{file}` | Colab T4/A100 执行单元生成与内置 Notebook 下载 |
+| 后端新增接口 | `GET .../studio/templates/jsonl`、`GET .../studio/templates/adapter` | 下载可导入的示例 JSONL 与最小 `adapter.py` 脚手架 |
+| 后端新增接口 | `DELETE /api/research/items/{item}`（及 `POST .../delete`）、`GET /favicon.ico` | 删除研究/参考实验（自动解除子实验关联）与站点图标 |
+| 后端扩展模块 | [assistant.py](../visionlab/assistant.py)、[studio.py](../visionlab/studio.py)、[research.py](../visionlab/research.py)、[grounding.py](../visionlab/grounding.py)、[pipeline.py](../visionlab/pipeline.py)、[monitor.py](../visionlab/monitor.py)、[jobs.py](../visionlab/jobs.py)、[api.py](../visionlab/api.py)、[run_study.py](../scripts/run_study.py) | 统一 `k tokens` 额度、二次确认重试权限隔离、上下文注入、策略硬校验与行号级 JSONL 报错 |
+| 前端重构与新增 | [index.html](../web/index.html)、[markdown.js](../web/assets/markdown.js)、[models.js](../web/assets/models.js)、[fieldwork.js](../web/assets/fieldwork.js)、[research.js](../web/assets/research.js)、[dashboard.js](../web/assets/dashboard.js)、[intake.js](../web/assets/intake.js)、[tasks.js](../web/assets/tasks.js)、[workbench.js](../web/assets/workbench.js)、[base.css](../web/assets/base.css)、[research.css](../web/assets/research.css)、[fieldwork.css](../web/assets/fieldwork.css) | 视觉与布局全面重构、Markdown 渲染、策略开关、额度控制与二次确认重试弹窗 |
+| 新增测试文件 | [test_v05_redesign.py](../tests/test_v05_redesign.py)、[markdown.test.cjs](../tests/markdown.test.cjs) | 覆盖执行开关硬约束、k-token 额度、重试权限隔离与超额不计入、上下文打通、删除与格式化 |
+
+### 五、验证结果与未决项
+
+| 验证项 | 本轮结果 | 说明与边界 |
+|---|---|---|
+| Python 自动化测试 | **173 passed, 4 skipped**（含新增 6 组端到端单测） | 原有全部 168 项测试零回归；4 项为缺少独立 MySQL/云端库跳过 |
+| JavaScript 单元测试与语法检查 | **16 passed, 0 failed**，全量 `web/assets/*.js` 语法通过 | 覆盖 `endpoints`、`measurements`、`telemetry`、`markdown` |
+| 真实 Chrome 浏览器端到端验收 | 在隔离 SQLite 副本上实测全部页面、弹窗、Mac 本地轻量 CV 训练直跑（实时 5 曲线 + 轮后分区对照）、Colab A100 单元、GCP 保留锁、Markdown 对话、统一报告与 390px 窄屏 | 全程 **0 控制台报错、0 HTTP 4xx/5xx 错误**；390px 移动端 `scrollWidth === clientWidth` |
+| 仍待后续实测项 | 真实 Google Colab T4/A100 跑通并导回大屏；使用新 `8k` 额度对真实推理模型（如 `gpt-6.3-astra`）执行一次真实计划生成或二次确认重试 | 本轮验证未消耗额外付费 API，未操作 GCP |
+
+<a id="v042"></a>
+## 2026-12-17 · v0.4.2 成熟产品重构检查、示例库重塑与半自动踩坑任务书治理演示
+
+以“项目无关、过程透明可追溯、可控治理的成熟个人研究工作台”为标准，对全库产品设计、前端页面、后端接口与仓库产物执行了系统性的重构审查，形成结构化审查表单[成熟产品重构检查表单](product-refactor-audit.md)，并在本轮落地前端去冗余与旗舰半自动治理案例。
+
+### 一、系统性重构审查表单要点
+
+详见 [docs/product-refactor-audit.md](product-refactor-audit.md)，按四类形成可追踪清单：
+
+- **应立即删去（前端产品表面，8 项，本轮已全部落地）**：示例库「四类分割专用工具」及 4 个旧领域/重复案例按钮、项目库「工具运行记录」、整套旧版 `#run-view` 建筑分割双工作台与 `#editor`/`#details` 弹窗、无用图片 `web/assets/segmentation.jpg` 及约 120 行专用分割 CSS、旧报告下载分支与 README 中的四类分割专用工具入口。
+- **应择期剥离 / 归档（后端遗留与仓库杂项，9 项，暂缓以保障 173 项测试零回归）**：v0.1/v0.2 建筑分割内核（`agent.py`/`datasets.py`/`diagnosis.py`/`metrics.py` 等及 `/api/tasks/*`）、早期街景数据与探针脚本、已停用 Cloud SQL 启动脚本、硬编码邻库 `VL_LEGACY_DB` 与包内 `visionlab/metrics.sqlite3`、根目录测试路由与 `artifacts/*.zip`（17+ MB）、`zxing`/`screw` 专用执行表单与 v0.3 ZXing 硬编码循环栈、早期设计文档归档。
+- **应修改 / 优化（11 项）**：本轮完成示例库三案例重塑、面板严格互斥与文案统一（O-01–O-03）；下一阶段推进 v0.4 `Contract` 多指标护栏、AST 符号索引 + 手动钉选、Token 费用单价折算与缓存命中展示、Colab 签名结果包回填、GCP 通用 `adapter.py` Worker 化等。
+- **当前仍缺失（9 项）**：运行时真实「任务书修正提案（Charter Amendment）」协议、三档策略（Copilot / Supervised / Autonomous）服务端硬治理、Web UI 驱动的通用 LLM 多轮自主闭环、陌生仓库 `adapter.py` 辅助生成与自检、确定性 CV 陷阱探针、长任务断点续跑与异步通知、真实多模型节费 Benchmark。
+
+### 二、前端去冗余与示例库精简实操
+
+- **删除与精简**：
+  - [web/index.html](../web/index.html)：删去「四类分割专用工具」卡片、4 个旧示例按钮（`建筑分割回放`/`街景逐图诊断`/`类别映射诊断`/`工业质检任务书`）、项目库「工具运行记录」区块、整套旧 `#run-view` 视图、`#editor`/`#details` 弹窗及旧报告 `#downloads`/`#full-report` 分支（净减 135 行）；
+  - [web/assets/tasks.js](../web/assets/tasks.js)（194 → 36 行）、[web/assets/studio.js](../web/assets/studio.js)（418 → 116 行）、[web/assets/workbench.js](../web/assets/workbench.js)（276 → 89 行）、[web/assets/workbench.css](../web/assets/workbench.css)（177 → 24 行）：剥离所有 `/api/tasks` 轮询、四类分割预览与旧规则聊天死代码，仅保留通用 DOM/路由、SVG 图标、曲线绘制与统一工作台控制；
+  - 删除无用静态资源 `web/assets/segmentation.jpg`；同步清理 [web/assets/research.js](../web/assets/research.js) 与 [README.md](../README.md) 中的旧版“工具运行 / 四类分割专用工具”表述。
+- **示例库收敛为 3 项代表性能力案例**（严格互斥展开，新增深链 `#examples/governance`）：
+  1. **半自动治理 · 踩坑任务书纠错**（本轮新增旗舰案例）；
+  2. **自主决策与闭环复验 · v0.3 实测**（保留，兼容 `tests/loop_ui.cjs`）；
+  3. **通用遥测与分分区对照 · v0.4**（保留，兼容 `scripts/preview_studio.py` 离线预览构建）。
+
+### 三、新增旗舰案例：半自动治理 · 踩坑任务书检出与修正请求
+
+新增离线交互模块 [web/assets/governance_demo.js](../web/assets/governance_demo.js)（纯 DOM 构造，零 `innerHTML`，零 API 费用）及配套样式（[web/assets/fieldwork.css](../web/assets/fieldwork.css)）：
+
+1. **刻意越过立项审查载入踩坑任务书 v1**：向研究者明确说明本例故意跳过 VisionLab 任务书编制阶段，直接载入含两处高频 CV 漏洞的工业表面缺陷 4 分类任务书 v1（① 先 4× 离线增广再随机划分 70/15/15；② 仅以单种子总 `val_acc ≥ +5.00 pp` 作为替换唯一门槛），并锁定 **半自动（Supervised）** 策略边界。
+2. **表面达标 vs 独立审计检出双漏洞**：候选 `C1` 按 v1 口径取得 `val_acc 71.40% → 82.80% (+11.40 pp)` 表面达标；但 Agent 确定性探针触发独立审计后检出：① `source_image_id` 跨 split 泄漏 **82/240（34.2%）**（`audit_split_001`）；② 关键高危类「低对比度暗斑」在 3 个随机种子全部退步（`-10.20 / -13.80 / -8.90 pp`，均值 **`-10.97 pp`**，`diag_seed_002`），自动拦截 C1 替换。
+3. **半自动暂停 · 请求研究者批复修正任务书（绝不代改或代执行）**：展示 4 项条款的 **v1 → v2 结构化修订 Diff 与证据 ID**，提供双分支人工决策按钮，并支持导出完整审计轨迹 JSON：
+   - **批准修正为任务书 v2 并重新执行**：签发 `v2` → 重建零泄漏源图隔离划分 → 复测暴露 `C1` 真实增益仅 `+2.10 pp` 正式淘汰 → 转向 `C2`（局部限幅 CLAHE + 仅训练集在线增广 + 适度类别加权）并在 120 张独立源图封存集上通过全部护栏（`val_acc +7.60 pp`、`低对比度召回 +14.20 pp`、最差单类 `-0.80 pp`、泄漏 `0.0%`）；
+   - **驳回修正 · 维持原 v1 并记录人工覆写**：严格尊重人类否决权，不改动任务书或划分并终止后续运行，同时写入不可篡改的风险留痕，禁止将结果标注为「通过独立复验」。
+
+### 四、验证结果
+
+| 验证项 | 本轮结果 | 说明 |
+|---|---|---|
+| Python 自动化测试 | **173 passed, 4 skipped**（7.85s） | 后端与既有契约零回归 |
+| JavaScript 单元测试与语法检查 | **19 passed, 0 failed**，全量 `web/assets/*.js` 语法通过 | 新增 [tests/governance_demo.test.cjs](../tests/governance_demo.test.cjs) 覆盖半自动暂停不可绕过、批准升级 v2、驳回人工覆写留痕与重置 |
+| 独立预览页构建回归 | `scripts/preview_studio.py` 构建烟测通过（57,218 bytes） | `validation.js` 对 `#gov-demo` 互斥做空安全保护 |
+| 真实 Chrome 端到端实测 | 在隔离 SQLite 副本（端口 8766）验证项目库清理、示例库 3 案例精简、踩坑任务书 5 阶段交互（批准 v2 与驳回覆写双分支）、三案例互斥与 `#examples/governance` 深链 | 全程 **0 控制台报错、0 页面异常、0 HTTP 4xx/5xx 错误** |
+
+### 五、文档体系建立与文件增删改清单（供多 Coding Agent 接力协作）
+
+为明确“产品基线 / 迭代计划 / 实操日志 / 清理表单”的边界，本轮建立了独立开发计划文档并完成了全套文档互链：
+
+#### 1. 文档增删改记录
+
+| 动作 | 文件路径 | 定位与变更说明 |
+|---|---|---|
+| **新增** | [docs/roadmap.md](roadmap.md) | **持续维护的开发计划与版本路线图**（v0.4.3 运行时半自动治理与探针 → v0.4.4 Skills 目录化与标准 MCP 权限门控 → v0.5 通用自主闭环与节费 Benchmark → v0.6 通用云端 GPU 与通知 → v0.7–v1.0 记忆与策略学习），文末附计划变更记录表 |
+| **新增** | [docs/product-refactor-audit.md](product-refactor-audit.md) | **成熟产品重构检查表单**，共 37 项（A1 本轮前端删除 8 项 / A2 后续后端与仓库清理 9 项 / B 修改优化 11 项 / C 缺失能力 9 项），明确每项文件路径、依赖原因与建议批次 |
+| **新增（v0.4.1 前置）** | [docs/visionlab_ux_test_report.md](visionlab_ux_test_report.md) | 首次 CV 研究者端到端 UX 测试报告（v0.4.1 改造直接依据） |
+| **修改** | [docs/development.md](development.md) | 追加 v0.4.1、v0.4.2 完整实操与验证记录，顶部新增 `roadmap.md` 与 `product-refactor-audit.md` 导航链接 |
+| **修改** | [docs/product-plan.md](product-plan.md) | 保留作为**产品设计流大纲与长期需求基线**，顶部增加跳转至 `roadmap.md` 与 `product-refactor-audit.md` |
+| **修改** | [README.md](../README.md) | 顶部升级至 v0.4.2 摘要并链接 `roadmap.md` / `product-refactor-audit.md`；移除已下线的「四类分割专用工具」章节，替换为 3 项代表性示例库说明 |
+| **删除** | *（本轮无文档删除）* | 早期文档 `docs/design-v0.2.md`、`docs/design-v0.2.html`、`docs/street-diagnosis.md` 暂留原位，计划在 v0.4.3 统一归档至 `docs/archive/` |
+
+#### 2. 本轮（v0.4.2）代码与静态资源增删改记录
+
+| 动作 | 文件路径 | 说明 |
+|---|---|---|
+| **新增** | [web/assets/governance_demo.js](../web/assets/governance_demo.js)、[tests/governance_demo.test.cjs](../tests/governance_demo.test.cjs) | 半自动「踩坑任务书检出与修正请求」离线交互演示模块及 3 组 Node 状态机单元测试 |
+| **删除** | `web/assets/segmentation.jpg` | 已下线的四类建筑分割预览图（全库代码已无引用） |
+| **修改 / 精简** | [web/index.html](../web/index.html)、[tasks.js](../web/assets/tasks.js)、[studio.js](../web/assets/studio.js)、[workbench.js](../web/assets/workbench.js)、[workbench.css](../web/assets/workbench.css)、[research.js](../web/assets/research.js)、[validation.js](../web/assets/validation.js)、[loop.js](../web/assets/loop.js)、[fieldwork.css](../web/assets/fieldwork.css) | 去除四类分割专用工具、工具运行记录与旧 `#run-view` 双工作台遗留；三示例面板互斥并新增 `#examples/governance` 深链与治理演示样式 |
+
+#### 3. 其他 Coding Agent 接力协作备忘
+
+1. **接手阅读顺序**：① 本日志最新章节 → ② [docs/roadmap.md](roadmap.md)（确认下一个目标版本，当前推荐 `v0.4.3` 或 `v0.4.4`）→ ③ [docs/product-refactor-audit.md](product-refactor-audit.md)（确认已删项与暂缓项依赖）。
+2. **Git 工作区状态**：截至 2026-12-17 15:25，v0.4–v0.4.2 的代码与文档改动仍处于未提交状态（`git status` 可见），开始新改动前建议先确认是否需要按阶段 `git commit`。
+3. **核心技术不变量**：
+   - 前端严守现有 CSP：禁止 `innerHTML` 与内联脚本，所有 DOM 均通过 `el()` 构造；
+   - 保持 `GET /api/workbench/interfaces` 与 `scripts/preview_studio.py` 兼容（`validation.js` 需对非预览页 DOM 做空安全判断）；
+   - 在 v0.5 正式迁移历史测试前，不要删除后端 `/api/tasks/*` 或 `visionlab/loop*.py`，以维持现有 173 项 Python 测试零回归；
+   - 推荐验证命令：`.venv/bin/python -m pytest -q`（Python 3.12 虚拟环境）与 `/opt/homebrew/bin/node --test tests/*.test.cjs`；
+   - 每完成一轮迭代后，请同步更新 [docs/development.md](development.md)（实操与测试结果）与 [docs/roadmap.md](roadmap.md)（状态变更与计划变更记录）。

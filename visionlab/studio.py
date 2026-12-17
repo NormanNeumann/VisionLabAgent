@@ -1,0 +1,736 @@
+"""Study-scoped retrieval, cited plans, local lightweight runner, Colab handoff, and append-only telemetry."""
+
+import hashlib
+import json
+from . import local_worker
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
+from pydantic import Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+import httpx
+
+from . import grounding, pipeline
+from .assistant import (
+    RECOMMENDED_LIMITS_K,
+    RetryConfirmation,
+    usage_output,
+    validate_retry_permission,
+)
+from .quota import register
+from .policy import Strict
+from .store import ROOT, digest
+from .research import (
+    NOTEBOOK_FILES,
+    find,
+    get_execution_policy,
+    ledger,
+    study_artifacts,
+)
+
+
+class PlanRequest(Strict):
+    revision: int = Field(ge=1)
+    packet: str = Field(pattern="^[a-f0-9]{64}$")
+    route: str = Field(min_length=1, max_length=128)
+    share: bool = False
+    limit_k: int | None = Field(default=None, ge=1, le=32)
+    retry: RetryConfirmation | None = None
+
+
+class Upload(Strict):
+    revision: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=4_000_000)
+
+
+class LocalRunRequest(Strict):
+    revision: int = Field(ge=1)
+    adapter: str = Field(min_length=1, max_length=500)
+    authorize_local: bool = False
+    plan_id: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
+    max_trials: int | None = Field(default=None, ge=1, le=8)
+    minutes: int | None = Field(default=None, ge=1, le=60)
+
+
+ADAPTER_TEMPLATE = '''"""VisionLab minimal experiment adapter template.
+Usage (after enabling local Mac switch or on Linux):
+  python -m scripts.run_study --adapter adapter.py --project {project} --revision {revision} --out results --allow-local-mac
+"""
+
+from visionlab.pipeline import Contract, Variant
+
+
+def materials():
+    return (
+        "示例研究问题：比较基线与候选预处理在验证集上的主指标与耗时",
+        "开发集选型，留出集一次性复验",
+        [dict(name="README.md", text="Baseline vs candidate lightweight experiment.")],
+    )
+
+
+def setup(project, revision):
+    contract = Contract(
+        project=project,
+        revision=revision,
+        simulated=True,  # Set False only after replacing the simulated evaluate() and baseline description.
+        metric="val_acc",
+        direction="max",
+        tolerance=0.01,
+        cost="latency_ms",
+        min_saving=0.1,
+        max_trials=2,
+    )
+    baseline = Variant(
+        key="baseline",
+        change="原始基线配置",
+        hypothesis="建立同分区基线对照",
+        config={{"scale": 1.0}},
+    )
+    candidates = [
+        Variant(
+            key="cand_norm",
+            change="启用输入对比度归一化",
+            hypothesis="改善低对比度样本特征可分性",
+            config={{"scale": 1.0, "norm": True}},
+        ),
+        Variant(
+            key="cand_weight",
+            change="归一化 + 类别重加权",
+            hypothesis="在保持主指标的前提下提升弱势类召回",
+            config={{"scale": 1.0, "norm": True, "weight": 2.0}},
+            bounds={{"weight": [1.0, 4.0]}},
+        ),
+    ]
+    return contract, baseline, candidates, ("dev_split", "holdout_split")
+
+
+def evaluate(variant, split, emit):
+    # Replace with your real training/evaluation loop; call emit(step, total, metrics) periodically.
+    is_holdout = split == "holdout_split"
+    base_acc = 0.72 if not is_holdout else 0.71
+    gain = 0.08 if variant.config.get("norm") else 0.0
+    if variant.config.get("weight", 1.0) > 1.0:
+        gain += 0.04
+    for step in range(1, 6):
+        progress = step / 5.0
+        emit(
+            step,
+            5,
+            {{
+                "loss": round(0.95 - 0.55 * progress - gain, 4),
+                "val_acc": round(base_acc + gain * progress, 4),
+            }},
+        )
+    return {{
+        "val_acc": round(base_acc + gain, 4),
+        "latency_ms": 12.0 if not variant.config.get("norm") else 10.2,
+    }}
+'''
+
+
+def _sample_jsonl(project: str, revision: int) -> str:
+    contract = pipeline.Contract(
+        simulated=True,
+        project=project,
+        revision=revision,
+        metric="val_acc",
+        direction="max",
+        tolerance=0.01,
+        cost="latency_ms",
+        min_saving=0.1,
+        max_trials=2,
+    )
+    baseline = pipeline.Variant(
+        key="baseline",
+        change="原始基线配置",
+        hypothesis="建立开发集统一基线",
+        config={"norm": False},
+    )
+    candidate = pipeline.Variant(
+        key="contrast_norm",
+        change="开启对比度归一化预处理",
+        hypothesis="改善低对比度样本召回与整体准确率",
+        config={"norm": True},
+    )
+
+    def _eval(v, split, emit):
+        acc = 0.74 if v.key == "baseline" else 0.84
+        lat = 12.0 if v.key == "baseline" else 10.2
+        if split == "holdout_split":
+            acc -= 0.01
+        for step in (1, 2, 3):
+            emit(
+                step,
+                3,
+                {
+                    "loss": round(0.8 - step * 0.15 - (0.08 if v.key != "baseline" else 0), 4),
+                    "val_acc": round(acc - (3 - step) * 0.03, 4),
+                },
+            )
+        return {"val_acc": round(acc, 4), "latency_ms": lat}
+
+    lines = []
+    pipeline.drive(
+        contract,
+        baseline,
+        [candidate],
+        _eval,
+        lines.append,
+        splits=("dev_split", "holdout_split"),
+    )
+    return "".join(lines)
+
+
+def _colab_cell(item: str, revision: int, gpu: str) -> str:
+    if gpu in ("T4", "A100"):
+        guard = (
+            "import torch, sys\n"
+            f'TARGET_GPU = "{gpu}"\n'
+            "assert torch.cuda.is_available(), '硬约束拦截：未检测到 CUDA GPU，请在 Colab「代码执行程序 → 更改运行时类型」中切换 GPU！'\n"
+            "gpu_name = torch.cuda.get_device_name(0)\n"
+            "print('Detected GPU:', gpu_name)\n"
+            "assert TARGET_GPU in gpu_name.upper(), f'硬约束拦截：当前设备为 {gpu_name}，策略要求 {TARGET_GPU} GPU！'\n"
+        )
+    else:
+        guard = "print('当前 Colab 策略：CPU 运行模式')\n"
+    return (
+        "# VisionLab Google Colab 受控实验执行单元\n"
+        + guard
+        + "\n"
+        + "!git clone --depth 1 <你的 VisionLab 或项目仓库地址> visionlab_work || true\n"
+        + "%cd visionlab_work\n"
+        + "!python -m pip install -q -r requirements.txt -r validation/requirements.txt\n\n"
+        + f"!python -m scripts.run_study \\\n"
+        + "  --adapter validation/digits.py \\\n"
+        + f"  --project {item} \\\n"
+        + f"  --revision {revision} \\\n"
+        + "  --out results\n\n"
+        + "# 自动打包并下载本次运行的 JSONL 日志，上传至本机 VisionLab「实时大屏」\n"
+        + "import glob\n"
+        + "from google.colab import files\n"
+        + "traces = sorted(glob.glob('results/*/*.jsonl'))\n"
+        + "assert traces, '未找到运行日志 JSONL'\n"
+        + "print('导出日志:', traces[-1])\n"
+        + "files.download(traces[-1])\n"
+    )
+
+
+def router(engine, model_access, active_jobs=None):
+    active_jobs = set() if active_jobs is None else active_jobs
+    api = APIRouter(prefix="/items/{item}/studio")
+    a = study_artifacts
+    local_lock = threading.Lock()
+    local_jobs: dict[tuple[str, int], dict] = {}
+
+    def study(db, item, revision):
+        r = find(db, item)
+        if r["kind"] != "study" or r["revision"] != revision:
+            raise HTTPException(409, "请打开当前研究项目版本")
+        return r
+
+    def read(db, item, revision, key):
+        return db.scalar(
+            select(a.c.payload).where(
+                a.c.id == key, a.c.item == item, a.c.revision == revision
+            )
+        )
+
+    def add(db, item, revision, key, kind, payload):
+        db.execute(
+            a.insert().values(
+                id=key, item=item, revision=revision, kind=kind, payload=payload
+            )
+        )
+
+    def upsert_trace(item: str, revision: int, text: str, *, local=False):
+        trace = pipeline.parse(text)
+        c = trace["contract"]
+        if c["project"] != item or c["revision"] != revision:
+            raise HTTPException(409, "日志来自其他项目或版本")
+        key = digest(["trace", item, revision, trace["run"]])
+        origin = "模拟示例" if c.get("simulated") else ("本机运行" if local else "用户导入")
+        trace["origin"] = origin
+        norm = text.rstrip("\r\n") + "\n"
+        with engine.begin() as db:
+            study(db, item, revision)
+            prev = read(db, item, revision, key)
+            if prev:
+                if prev.get("origin", "模拟示例" if c.get("simulated") else "用户导入") != origin:
+                    raise HTTPException(409, "不可覆盖其他来源的运行。")
+                if prev["text"] == norm:
+                    return dict(id=key, **trace)
+                if prev["status"] != "进行中" or not norm.startswith(prev["text"]):
+                    raise HTTPException(409, "历史记录不可改写，请另建运行")
+            record = dict(
+                id=key,
+                created=time.time(),
+                run=trace["run"], origin=origin,
+                status=trace["status"],
+                seq=trace["seq"],
+                text=norm,
+            )
+            if prev:
+                updated = db.execute(
+                    a.update()
+                    .where(a.c.id == key, a.c.seq == prev["seq"])
+                    .values(payload=record, seq=trace["seq"])
+                )
+                if not updated.rowcount:
+                    raise HTTPException(409, "日志已有新版本")
+            else:
+                db.execute(
+                    a.insert().values(
+                        id=key,
+                        item=item,
+                        revision=revision,
+                        kind="trace",
+                        seq=trace["seq"],
+                        payload=record,
+                    )
+                )
+        return dict(id=key, **trace)
+
+    @api.post("/retrieve")
+    def retrieve(item: str, spec: grounding.Search):
+        with engine.connect() as db:
+            r = study(db, item, spec.revision)
+        try:
+            context = grounding.retrieve(r, spec)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+            detail = str(exc) if isinstance(exc, ValueError) and len(str(exc)) <= 120 else ""
+            raise HTTPException(
+                422,
+                detail or "无法取得有效资料。请检查公开仓库、网络或上传脱敏文本。",
+            ) from None
+        key = digest(["context", item, context])
+        record = dict(id=key, created=time.time(), **context)
+        try:
+            with engine.begin() as db:
+                study(db, item, spec.revision)
+                add(db, item, spec.revision, key, "context", record)
+        except IntegrityError:
+            with engine.connect() as db:
+                return read(db, item, spec.revision, key)
+        return record
+
+    @api.post("/plan")
+    def plan(item: str, spec: PlanRequest):
+        if not spec.share:
+            raise HTTPException(403, "需要授权发送预览中的片段")
+        revision = spec.revision
+        canonical_key = digest(["plan-v04", item, spec.packet, spec.route])
+        retry_spec = spec.retry
+        is_retry = retry_spec is not None
+        retry_attempt = 0
+
+        with engine.connect() as db:
+            study(db, item, revision)
+            context = read(db, item, revision, spec.packet)
+            if not context or not context.get("excerpts"):
+                raise HTTPException(422, "未检索到可引用的片段，请补充资料")
+            existing = read(db, item, revision, canonical_key)
+            if existing:
+                return existing
+            if is_retry:
+                failed, retry_attempt = validate_retry_permission(
+                    db,
+                    item,
+                    revision,
+                    retry_spec,
+                    expected_skill_prefix="project-plan@",
+                    expected_packet=spec.packet,
+                )
+                if failed.get("message") != canonical_key:
+                    raise HTTPException(403, "计划重试只能使用原证据和原模型路由。")
+
+        model_access(spec.route, None, None)
+        prompt = grounding.prompt(context)
+        if grounding.SECRET.search(prompt):
+            raise HTTPException(422, "研究问题或证据含疑似敏感数据，请先脱敏")
+
+        plan_limit_resolver = getattr(model_access, "plan_limit_k", None)
+        requested_limit_k = (
+            retry_spec.override_limit_k
+            if is_retry and retry_spec.override_limit_k is not None
+            else spec.limit_k
+        )
+        effective_limit_k = (
+            plan_limit_resolver(requested_limit_k)
+            if callable(plan_limit_resolver)
+            else (requested_limit_k or RECOMMENDED_LIMITS_K["plan"])
+        )
+
+        call_key = (
+            digest(["retry", retry_spec.failed_call_id, retry_attempt])
+            if is_retry
+            else canonical_key
+        )
+        entry = dict(
+            id=call_key,
+            role="main",
+            message=canonical_key,
+            packet=spec.packet,
+            skill="project-plan@0.4",
+            status="调用中",
+            started=time.time_ns() // 1000000,
+            reason=(
+                f"二次确认重试生成研究计划（第 {retry_attempt} 次重试）"
+                if is_retry
+                else "根据项目证据制定研究计划"
+            ),
+            model="main",
+            input_hash=digest(prompt),
+            usage={},
+            limit_k=effective_limit_k,
+            is_retry=is_retry, attempt=retry_attempt, operation="plan",
+            retry_of=retry_spec.failed_call_id if is_retry else "",
+            confirmed_reason=retry_spec.confirmed_reason if is_retry else "",
+            excluded_from_quota=is_retry,
+        )
+        try:
+            with engine.begin() as db:
+                register(db, item, revision, entry, prompt, grounding.SYSTEM)
+        except IntegrityError:
+            raise HTTPException(
+                409,
+                "该请求已登记，请检查调用账本。系统不会自动重发；如上次失败，请在确认失败原因与超额风险后发起二次确认重试。",
+            ) from None
+
+        start = time.monotonic()
+        try:
+            response = model_access(
+                spec.route,
+                prompt,
+                grounding.SYSTEM,
+                limit_k=effective_limit_k,
+            )
+            entry.update(
+                model=response["model"],
+                usage=response["usage"],
+                connection=response["connection"],
+            )
+            raw_reply = response["reply"].strip()
+            if raw_reply.startswith("```"):
+                raw_reply = (
+                    raw_reply.removeprefix("```json")
+                    .removeprefix("```")
+                    .removesuffix("```")
+                    .strip()
+                )
+            body = grounding.ResearchPlan.model_validate_json(
+                raw_reply
+            ).validate_sources(context)
+            record = dict(
+                id=canonical_key,
+                created=time.time(),
+                packet=spec.packet,
+                plan=body,
+                model=response["model"],
+                usage=entry["usage"],
+                limit_k=effective_limit_k,
+                is_retry=is_retry,
+                retry_of=retry_spec.failed_call_id if is_retry else "",
+                revision=revision,
+                hash=digest([item, context["id"], body]),
+            )
+            with engine.begin() as db:
+                study(db, item, revision)
+                add(db, item, revision, canonical_key, "plan", record)
+            entry.update(status="完成", outcome="已校验引用编号，建议仍需实验验证")
+            return record
+        except Exception as exc:
+            usage = getattr(exc, "usage", entry["usage"]) or {}
+            out_tok = usage_output(usage)
+            cap = effective_limit_k * 1000
+            if isinstance(exc, HTTPException):
+                err_msg = str(exc.detail)
+                err_code = getattr(exc, "error_code", "provider_error")
+            elif out_tok >= max(1, cap - 32):
+                err_code = "output_limit_reached"
+                err_msg = (
+                    f"达到推理+输出合并额度上限（{effective_limit_k} k tokens，实际输出 {out_tok} tokens），"
+                    "模型计划 JSON 被截断。建议提高本次额度后进行二次确认重试。"
+                )
+            elif isinstance(exc, ValidationError):
+                err_code = "plan_schema_invalid"
+                err_msg = "模型未返回符合三阶段协议的完整 JSON 计划，未创建实验。"
+            elif isinstance(exc, ValueError):
+                err_code = "citation_invalid"
+                err_msg = f"证据引用校验未通过：{exc}"
+            else:
+                err_code = "plan_validation_failed"
+                err_msg = "模型或证据校验失败"
+            entry.update(
+                status="失败",
+                usage=usage,
+                error=err_msg,
+                error_code=err_code,
+            )
+            if isinstance(exc, HTTPException):
+                raise
+            raise HTTPException(422, err_msg) from None
+        finally:
+            entry["duration"] = round((time.monotonic() - start) * 1000)
+            with engine.begin() as db:
+                db.execute(
+                    ledger.update().where(ledger.c.id == call_key).values(payload=entry)
+                )
+
+    @api.get("")
+    def history(item: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+            rows = db.execute(
+                select(a.c.kind, a.c.payload).where(
+                    a.c.item == item, a.c.revision == revision
+                )
+            )
+            data = {"context": [], "plan": [], "trace": []}
+            for k, r in rows:
+                if k == "trace":
+                    if "origin" not in r and "原始基线配置" in r.get("text", ""):
+                        parsed = pipeline.parse(r["text"])
+                        if parsed["contract"]["simulated"]:
+                            r = dict(r, origin="模拟示例", status=parsed["status"])
+                    r = {**{i: r[i] for i in ("id", "created", "run", "status", "seq")},
+                         "origin": r.get("origin", "历史记录，来源未核实")}
+                data[k].append(r)
+            ledger_rows = list(
+                db.execute(
+                    select(ledger.c.id, ledger.c.payload).where(
+                        ledger.c.item == item, ledger.c.revision == revision
+                    )
+                )
+            )
+        retried_ok = {
+            p.get("retry_of")
+            for _, p in ledger_rows
+            if p.get("retry_of")
+        }
+        failed_plans = []
+        for row_id, p in ledger_rows:
+            if (p.get("skill") or "").startswith("project-plan@") and p.get("status") == "失败":
+                failed_plans.append(
+                    dict(
+                        id=row_id,
+                        packet=p.get("packet", ""),
+                        message=p.get("message", ""),
+                        model=p.get("model", ""),
+                        connection=p.get("connection", ""),
+                        error=p.get("error", "模型或证据校验失败"),
+                        error_code=p.get("error_code", "plan_validation_failed"),
+                        usage=p.get("usage", {}),
+                        limit_k=p.get("limit_k"), input_reserve=p.get("input_reserve"),
+                        duration=p.get("duration"),
+                        started=p.get("started", 0),
+                        is_retry=bool(p.get("is_retry")),
+                        retry_of=p.get("retry_of", ""),
+                        resolved=row_id in retried_ok,
+                    )
+                )
+        failed_plans.sort(key=lambda x: -x["started"])
+        with local_lock:
+            local_job = local_jobs.get((item, revision))
+        return {
+            **{k: sorted(v, key=lambda x: -x["created"]) for k, v in data.items()},
+            "failed_plans": failed_plans,
+            "local_job": local_job,
+        }
+
+    @api.post("/trace")
+    def ingest(item: str, spec: Upload):
+        with engine.connect() as db:
+            study(db, item, spec.revision)
+        try:
+            return upsert_trace(item, spec.revision, spec.text)
+        except HTTPException:
+            raise
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            msg = str(exc).strip()
+            detail = (
+                f"日志不符合协议：{msg}"
+                if msg and len(msg) <= 220
+                else "日志结构、步序、指标、配置或分区不符合协议"
+            )
+            raise HTTPException(422, detail) from None
+        except IntegrityError:
+            raise HTTPException(409, "日志已被并发写入，请刷新") from None
+
+    @api.get("/trace/{key}")
+    def trace(item: str, key: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+            r = read(db, item, revision, key)
+            if not r or "text" not in r:
+                raise HTTPException(404, "没有对应的实验日志")
+        parsed = pipeline.parse(r["text"])
+        origin = "模拟示例" if parsed["contract"]["simulated"] else r.get("origin", "历史记录，来源未核实")
+        return dict(id=key, origin=origin, **parsed)
+
+    @api.get("/templates/jsonl")
+    def template_jsonl(item: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+        body = _sample_jsonl(item, revision)
+        return Response(
+            body.encode("utf-8"),
+            media_type="application/x-ndjson",
+            headers={
+                "Content-Disposition": f"attachment; filename=visionlab-sample-{item[:12]}-v{revision}.jsonl",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @api.get("/templates/adapter")
+    def template_adapter(item: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+        body = ADAPTER_TEMPLATE.format(project=item, revision=revision)
+        return Response(
+            body.encode("utf-8"),
+            media_type="text/x-python",
+            headers={
+                "Content-Disposition": f"attachment; filename=adapter-{item[:12]}.py",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @api.get("/colab")
+    def colab_handoff(item: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+        pol = get_execution_policy(engine)
+        nb_dir = ROOT / "notebooks"
+        notebooks = [
+            dict(file=fname, **meta)
+            for fname, meta in NOTEBOOK_FILES.items()
+            if (nb_dir / fname).is_file()
+        ]
+        return dict(
+            enabled=pol["colab_enabled"],
+            gpu=pol["colab_gpu"],
+            notebooks=notebooks,
+            cell=_colab_cell(item, revision, pol["colab_gpu"]) if pol["colab_enabled"] else "",
+            note=(
+                f"当前已授权 Google Colab {pol['colab_gpu']} 运行策略（含硬性设备断言）。"
+                if pol["colab_enabled"]
+                else "Google Colab GPU 策略当前为锁定状态，请先在运行策略开关中开启并选择 T4 / A100 / CPU。"
+            ),
+        )
+
+    @api.post("/run-local", status_code=202)
+    def run_local(item: str, spec: LocalRunRequest):
+        pol = get_execution_policy(engine)
+        if not spec.authorize_local:
+            raise HTTPException(403, "启动本机轻量实验前必须明确勾选本地执行授权。")
+        if sys.platform != "linux" and not (pol["allow_local_mac"] and sys.platform == "darwin"):
+            raise HTTPException(
+                403,
+                "硬约束拦截：当前未开启 Mac 本地轻量执行开关。请在「运行策略」中显式开启后再运行。",
+            )
+        with engine.connect() as db:
+            study(db, item, spec.revision)
+            plan_hash = ""
+            if spec.plan_id:
+                record = read(db, item, spec.revision, spec.plan_id)
+                if not record or "plan" not in record:
+                    raise HTTPException(409, "关联计划不存在或版本错误。")
+                plan_hash = record["hash"]
+        raw_path = spec.adapter.strip()
+        candidate_path = (
+            (ROOT / raw_path).resolve()
+            if raw_path in ("validation/digits.py",)
+            else Path(raw_path).expanduser().resolve()
+        )
+        if not candidate_path.is_file() or candidate_path.suffix != ".py":
+            raise HTTPException(422, "请提供本机已存在且经你审阅的 Python 适配器脚本（.py）。")
+        max_trials = spec.max_trials or pol["local_mac_max_trials"]
+        if max_trials > pol["local_mac_max_trials"]:
+            raise HTTPException(
+                422,
+                f"候选轮次上限 ({max_trials}) 超出本机轻量策略约束（≤ {pol['local_mac_max_trials']}）。",
+            )
+        max_minutes = spec.minutes or pol["local_mac_max_minutes"]
+        if max_minutes > pol["local_mac_max_minutes"]:
+            raise HTTPException(
+                422,
+                f"时限 ({max_minutes} 分钟) 超出本机轻量策略约束（≤ {pol['local_mac_max_minutes']} 分钟）。",
+            )
+        slot = (item, spec.revision)
+        run_token = uuid.uuid4().hex
+        adapter_sha = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
+        with local_lock:
+            prev = local_jobs.get(slot)
+            if prev and prev.get("status") == "running":
+                raise HTTPException(409, "当前研究版本已有本地实验正在运行，请等待完成。")
+            job_state = dict(
+                id=run_token,
+                status="running",
+                adapter=str(candidate_path.name),
+                adapter_sha256=adapter_sha,
+                started=time.time(),
+                ended=None,
+                trace_id="",
+                error="",
+                platform=sys.platform,
+            )
+            active_jobs.add((item, run_token))
+            local_jobs[slot] = job_state
+
+        def worker():
+            def publish(text):
+                saved = upsert_trace(item, spec.revision, text, local=True)
+                with local_lock:
+                    job_state["trace_id"] = saved["id"]
+
+            try:
+                with engine.connect() as db:
+                    study(db, item, spec.revision)
+                local_worker.run(dict(
+                    path=str(candidate_path), sha=adapter_sha, revision=spec.revision,
+                    item=item, trials=max_trials, seconds=max_minutes * 60, plan_hash=plan_hash,
+                ), publish)
+                with local_lock:
+                    job_state.update(status="completed", ended=time.time())
+            except Exception as exc:
+                detail = str(exc)[:240]
+                if job_state["trace_id"]:
+                    try:
+                        with engine.connect() as db:
+                            prior = read(db, item, spec.revision, job_state["trace_id"])
+                        if prior and prior["status"] == "进行中":
+                            end = pipeline.Event(
+                                run=prior["run"], seq=prior["seq"] + 1, at=time.time(),
+                                phase="error", kind="end", note="运行中断，未生成结论 · " + type(exc).__name__,
+                            )
+                            publish(prior["text"] + end.model_dump_json(exclude_defaults=True) + "\n")
+                    except Exception:
+                        detail += "。末条回执写入失败，保留上次快照。"
+                with local_lock:
+                    job_state.update(status="failed", ended=time.time(), error=detail)
+
+            finally:
+                active_jobs.discard((item, run_token))
+
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except RuntimeError:
+            active_jobs.discard((item, run_token))
+            job_state.update(status="failed", ended=time.time(), error="无法启动工作线程")
+            raise HTTPException(503, job_state["error"]) from None
+        return job_state
+
+    @api.get("/run-local/status")
+    def run_local_status(item: str, revision: int):
+        with engine.connect() as db:
+            study(db, item, revision)
+        with local_lock:
+            return local_jobs.get((item, revision)) or dict(status="idle")
+
+    return api

@@ -46,7 +46,10 @@ def test_gce_web(tmp_path, monkeypatch):
         path = "/api/research/gce/quota"
         assert client.post(path).status_code == 403 and not calls
         token = re.search("token='([^']+)'", page)[1]
-        assert client.post(path, headers={"X-VisionLab": token}).json() == {
+        client.headers["X-VisionLab"] = token
+        assert client.post(path).status_code == 403 and not calls
+        assert client.post("/api/research/execution-policy", json={"gcp_enabled": True}).is_success
+        assert client.post(path).json() == {
             "preferred": "T4"
         }
         assert len(calls) == 1

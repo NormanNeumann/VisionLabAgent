@@ -212,5 +212,11 @@ $('open-loop-demo').onclick=()=>{
   if(!host.childElementCount)host.append(researchLoop());
   host.hidden=!host.hidden;
   $('open-loop-demo').setAttribute('aria-expanded',String(!host.hidden));
-  if(!host.hidden)host.scrollIntoView({block:'nearest'});
+  if(!host.hidden){
+    const v4Host=$('v4-records');
+    if(v4Host){v4Host.hidden=true;$('v4-case')?.setAttribute('aria-expanded','false');}
+    const govHost=$('gov-demo');
+    if(govHost){govHost.hidden=true;$('open-gov-demo')?.setAttribute('aria-expanded','false');}
+    host.scrollIntoView({block:'nearest'});
+  }
 };

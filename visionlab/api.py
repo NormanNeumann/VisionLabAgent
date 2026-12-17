@@ -65,6 +65,21 @@ def create_app(engine=None, *, model_transport=None, secret_store=None):
     app.include_router(research_router(db, guard, model_transport, secret_store, operations))
     app.include_router(workbench_router(db, guard, operations))
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 34">'
+            '<path fill="#3159f6" d="M0 3h10l9 16 9-16h10L21 32h-5z"/>'
+            '<path fill="#99b6ff" d="M13 3h11.6L19 13z"/>'
+            '<path fill="#193cc9" d="m10 3 9 16-5 8.8L0 3z"/>'
+            "</svg>"
+        )
+        return Response(
+            svg.encode("utf-8"),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
     @app.get("/", response_class=HTMLResponse)
     def home():
         label = "本地 SQLite"

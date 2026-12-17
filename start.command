@@ -16,7 +16,7 @@ if [[ ! -x .venv/bin/python ]]; then
   exit 1
 fi
 # Recheck when the project requirements change. A failed install is retried next launch.
-requirements_hash=$(shasum -a 256 requirements.txt)
+requirements_hash=$(shasum -a 256 requirements.txt validation/requirements.txt)
 stamp=.venv/visionlab-requirements
 if [[ ! -f "$stamp" || "$(<"$stamp")" != "$requirements_hash" ]]; then
   .venv/bin/python -m pip install -r requirements.txt

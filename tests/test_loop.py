@@ -81,6 +81,8 @@ def setup(tmp_path, monkeypatch):
 
     c = start()
     assert c.post(API + "/studies", json=STUDY).status_code == 200
+    assert c.post(BASE, json=SPEC).status_code == 403 and not calls
+    assert c.post(API + "/execution-policy", json={"gcp_enabled": True}).is_success
     yield c, start, db, calls
     db.dispose()
 
@@ -612,3 +614,12 @@ def test_evidence_reports_and_worker_version():
     assert "本次没有完成新编码复验" in loop.brief(loop.example("first-run"))
     text = loop.brief(loop.example("confirmed"))
     assert "2583 → 2628" in text and "未经过 IAP" in text and "5/5" in text
+
+
+def test_policy_revocation_blocks_approval_and_preserves_cancel(setup):
+    c, _, _, calls = setup
+    assert launch(c, mode="step")["status"] == "waiting"
+    assert c.post(API + "/execution-policy", json={"gcp_enabled": False}).is_success
+    assert control(c, "approve", code=403)["status"] == "paused"
+    assert control(c, "cancel")["status"] == "cancelled"
+    assert not calls

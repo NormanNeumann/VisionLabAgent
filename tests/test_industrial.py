@@ -73,6 +73,8 @@ def test_runtime_boundary(tmp_path, monkeypatch):
     )
     assert c.post(path + "/run", json=dict(mode="zxing", revision=1)).status_code == 403
     inp = dict(mode="zxing", vm="vl-test", project=gce.PROJECT, authorize_upload=True)
+    assert c.post(path + "/run", json=dict(inp, revision=1)).status_code == 403
+    assert c.post("/api/research/execution-policy", json={"gcp_enabled": True}).is_success
     assert c.post(path + "/run", json=dict(inp, data="/tmp", revision=1)).status_code == 422
     assert c.post(path + "/run", json=dict(inp, revision=2)).status_code == 409
     assert not tasks

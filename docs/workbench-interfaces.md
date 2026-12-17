@@ -82,3 +82,18 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 `mode` 可选 auto、step。默认 `planner=rules` 禁止携带模型权限。选择 main 或 team 时必须提交当前主路由摘要 route、授权 share_summary 和 1 至 8 次调用预算 max_calls。team 仅允许同连接专家，不能沿用一般对话中的跨连接授权。每次研究决策最多四跳。
 
 总时限 minutes 为 1 至 30 分钟，动作上限 max_steps 为 3 至 8，包含基线和复验。gain、max_lost、max_p95_ms 分别约束净增读对数、新增失败数及可选延迟上限。patience 控制连续未安全改善时的停止点。模型不能修改这些门槛。已发出但结果未知的步骤仅允许取回证据或取消后续动作。详见[验收记录](v0.3.md)。
+
+
+## v0.4 研究项目接口
+
+所有路径相对于 `/api/research/items/{item}/studio`，使用工作台会话头。当前研究版本必填。以下接口不访问 GCP。
+
+| 请求 | 用途 |
+|---|---|
+| `POST /retrieve` | 提交 revision 和脱敏 docs 数组，可选 github 及 allow_public_read。返回分组查询结果、命中片段、来源与文件摘要 |
+| `POST /plan` | 提交 revision、packet、route 与 share。绑定主路由、校验引用、持久化调用账本 |
+| `GET ?revision=N` | 当前研究版本的检索与计划历史、运行索引 |
+| `POST /trace` | 提交 revision 和 text，内容为从首行开始的 JSONL 快照。只接受追加或同一记录的幂等重放 |
+| `GET /trace/{key}?revision=N` | 按项目与版本读取已验证结构的轨迹，返回逐轮指标和复验结论 |
+
+参见[执行协议、授权和证据范围](v0.4.md)。

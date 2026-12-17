@@ -1,0 +1,105 @@
+.v4 {overflow-wrap:anywhere;min-width:0;container-type:inline-size}
+.v4.expanded {position:fixed;inset:2vh 2vw;z-index:55;overflow:auto;box-shadow:0 0 0 100vmax rgba(15,23,42,.5);background:#fff}
+.v4-row {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:10px 0}
+.v4-row>:first-child {flex:1 1 auto}
+.v4-row.v4-actions>:first-child {flex:0 0 auto}
+.v4-row select {width:auto;flex:1;min-width:100px}
+.v4>.v4-row:first-child {margin-top:0;justify-content:space-between}
+.v4 h2,.v4 figure {margin:0}
+.v4 input:not([type=checkbox]),.v4 select {padding:8px 10px;border:1px solid #d5deec;border-radius:8px;background:#fff;min-width:0;max-width:100%;font:inherit;font-size:13px;color:inherit}
+.v4 input:not([type=checkbox]) {width:100%;margin:5px 0}
+.v4-check {display:flex;align-items:start;gap:8px;margin:10px 0;font-size:13px;line-height:1.6}
+.v4-check input {width:auto;margin:3px 0 0}
+.v4-sources {background:var(--surface-alt);border:1px solid var(--rule);padding:14px;border-radius:11px;margin:10px 0}
+.v4 summary {font-weight:580;cursor:pointer}
+.v4 section p,.v4 small {font-size:13px;line-height:1.65;margin:6px 0}
+.v4 small {color:var(--muted)}
+.v4 pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;padding:12px;color:#1e293b;background:#f4f7fc;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:8px}
+.v4-step {font-size:13px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.v4-step:last-of-type {border-bottom:0}
+.v4-stage-card {border:1px solid var(--rule);background:#fff;border-radius:11px;padding:13px 15px;margin:10px 0}
+.v4-stage-card > b {display:inline-flex;align-items:center;gap:6px;font-size:13.5px;color:var(--ink)}
+.v4-stage-meta {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid #f1f5f9}
+.v4-stage-meta div {background:var(--surface-alt);border-radius:8px;padding:8px 10px;font-size:12.5px}
+.v4-stage-meta small {display:block;font-weight:600;color:#475569;margin:0 0 3px}
+.cite-bar {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px}
+.cite-chip {display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;color:var(--accent);background:var(--wash);border:1px solid #dbe6fe;line-height:1.3}
+.cite-chip:hover:not(:disabled) {background:var(--accent);color:#fff;border-color:var(--accent)}
+
+.v4-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:14px;margin:12px 0}
+.v4-grid[data-layout=one] {grid-template-columns:1fr}
+@container(min-width:530px){.v4-grid[data-layout=two]{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.v4-chart {min-width:0;background:#f8fafe;border:1px solid var(--rule);border-radius:11px;padding:6px 14px 12px}
+.v4-chart svg {display:block;width:100%;max-height:300px}
+.v4-chart strong {color:var(--accent);font-size:16px}
+.v4-status {background:var(--ok-bg);color:#065f46;border:1px solid var(--ok-border);font-weight:600;padding:3px 10px;border-radius:999px;font-size:12px}
+.v4 progress {width:100%;accent-color:var(--accent);height:7px}
+.v4-warn {color:#92400e;background:var(--warn-bg);border:1px solid var(--warn-border);padding:10px 12px;border-radius:9px;font-size:12.5px;margin:10px 0}
+.v4-bar {display:grid;grid-template-columns:minmax(72px,1fr) minmax(60px,2fr) minmax(48px,auto) minmax(56px,auto);gap:10px;align-items:center;font-size:13px;padding:7px 0}
+.v4-bar>div {position:relative;height:9px;border-radius:4px;background:#e8eef8;overflow:hidden}
+.v4-bar i {display:block;position:absolute;height:100%;background:var(--accent);border-radius:4px}
+.v4-bar.is-base i {background:#94a3b8}
+.v4-bar b,.v4-bar span:last-child {text-align:right}
+.v4-validation {padding:12px 0;color:#475569}
+.v4-validation>summary {cursor:pointer}
+.v4-validation[open]>summary {margin-bottom:10px}
+
+/* Runner mode panel inside 实验执行与实时大屏 */
+.exec-box {border:1px solid var(--rule);border-radius:11px;padding:13px 15px;background:var(--surface-alt);margin:10px 0 14px}
+.exec-subtabs {display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.exec-subtabs button {padding:5px 11px;font-size:12.5px;border-radius:8px;background:#fff;border:1px solid var(--rule);color:#475569}
+.exec-subtabs button[aria-pressed=true] {background:var(--wash);border-color:#9db5fd;color:var(--accent);font-weight:600}
+.nb-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:10px 0}
+.nb-card {background:#fff;border:1px solid var(--rule);border-radius:10px;padding:11px 12px;display:flex;flex-direction:column;gap:6px}
+.nb-card strong {font-size:13px}
+.plan-action-bar {border:1px solid #dbe6fe;background:#f8faff;border-radius:11px;padding:13px 15px;margin-top:12px}
+
+#v4-records {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:var(--gap);margin:16px 0}
+#v4-records>div {min-width:0;background:#fff;padding:var(--pad);border:1px solid var(--rule);border-radius:14px;overflow-wrap:anywhere}
+#v4-records select {margin:8px 0}
+#v4-records input[type=range] {accent-color:var(--accent)}
+.v4 .v4-row>select {flex-basis:130px}
+
+/* Redesigned 3-card showcase grid & Semi-automatic Governance Showcase */
+.example-grid.three-col {grid-template-columns:repeat(3,minmax(0,1fr))}
+.example-grid button[aria-expanded=true] {border-color:var(--accent);background:var(--wash);box-shadow:0 2px 10px rgba(37,84,244,.1)}
+.gov-demo {margin:16px 0;display:flex;flex-direction:column;gap:14px}
+.gov-head {align-items:flex-start}
+.gov-head p {margin-top:4px}
+.gov-bypass-banner {background:var(--wash);border:1px solid #c7d7fe;border-radius:11px;padding:12px 15px;font-size:13px;color:#1e3a8a}
+.gov-bypass-banner p {margin-top:5px;line-height:1.65;color:#1e40af}
+.gov-stepper {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none;margin:0;padding:0}
+.gov-stepper li {padding:8px 10px;border-radius:9px;border:1px solid var(--rule);background:var(--surface-alt);font-size:12px;color:var(--muted);font-weight:540;text-align:center}
+.gov-stepper li.active {border-color:var(--accent);background:var(--wash);color:var(--accent);font-weight:640}
+.gov-stepper li.done {border-color:var(--ok-border);background:var(--ok-bg);color:#065f46}
+.gov-controls {padding:10px 12px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--rule)}
+.gov-card {border:1px solid var(--rule);border-radius:12px;padding:15px 17px;background:#fff}
+.gov-card h3 {margin:0;font-size:14.5px}
+.gov-card p {margin-top:8px;font-size:13.2px;line-height:1.68}
+.gov-card table {white-space:normal}
+.gov-card th,.gov-card td {text-align:left;vertical-align:top}
+.gov-policy-list {margin:12px 0 0;padding:10px 14px 10px 28px;background:var(--surface-alt);border:1px solid var(--rule);border-radius:9px;font-size:12.5px;color:var(--ink-soft)}
+.gov-policy-list li {margin:4px 0}
+.gov-card-alert {border-color:var(--err-border);background:#fffafa}
+.gov-flaw {margin-top:11px;padding:11px 13px;border-radius:9px;background:#fff;border:1px solid var(--err-border)}
+.gov-flaw > strong {color:#991b1b;font-size:13.2px}
+.gov-gate {border-color:var(--warn-border);background:#fffdf5}
+.gov-gate th:first-child {min-width:132px}
+.gov-diff-old {background:#fff5f5;color:#991b1b}
+.gov-diff-new {background:#f0fdf4;color:#065f46;font-weight:530}
+.gov-decision-box {margin-top:14px;padding:14px 16px;border-radius:10px;background:#fff;border:1.5px solid #f59e0b;box-shadow:0 4px 14px rgba(245,158,11,.1)}
+.gov-decision-box > strong {font-size:13.5px;color:#92400e}
+.gov-decision-box .actions {margin-top:12px}
+.gov-outcome-ok {border-color:var(--ok-border);background:#f7fefb}
+.gov-outcome-err {border-color:var(--err-border);background:#fff7f7}
+.gov-audit {border:1px solid var(--rule);border-radius:10px;padding:10px 14px;background:var(--surface-alt)}
+.gov-audit summary {font-weight:580;color:var(--ink-soft)}
+.gov-audit p {margin:7px 0 0;font-size:12.3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-soft)}
+
+@media(max-width:960px){
+  .example-grid.three-col {grid-template-columns:1fr}
+  .gov-stepper {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:840px){
+  #v4-records,.v4-stage-meta {grid-template-columns:minmax(0,1fr)}
+}

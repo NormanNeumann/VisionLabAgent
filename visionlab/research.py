@@ -5,19 +5,21 @@ import hashlib
 import io
 import math
 import re
+import sys
 import time
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import Field, model_validator
 from sqlalchemy import Column, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 
 from .datasets import MAX_BYTES
 from .policy import Strict
-from .store import digest, table
+from .store import ROOT, digest, table
 
 
 items = table("research_items", Column("revision", Integer, nullable=False))
@@ -26,6 +28,13 @@ sources = table("research_csv")
 messages = table("research_messages", Column("item", String(64), index=True))
 settings = table("model_settings")
 links = table("research_runs")
+study_artifacts = table(
+    "study_artifacts",
+    Column("item", String(64), index=True),
+    Column("revision", Integer, nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("seq", Integer, nullable=False, default=0),
+)
 loops = table(
     "research_loops",
     Column("item", String(64), index=True),
@@ -89,6 +98,58 @@ class Study(Record):
     budget: str = Field(default="", max_length=1000)
     environment: str = Field(default="", max_length=1000)
     scope: str = Field(default="", max_length=2000)
+    token_budget_k: int | None = Field(default=None, ge=1, le=5000)
+
+
+class ExecutionPolicy(Strict):
+    allow_local_mac: bool = False
+    local_mac_max_minutes: int = Field(default=10, ge=1, le=60)
+    local_mac_max_trials: int = Field(default=3, ge=1, le=8)
+    colab_enabled: bool = False
+    colab_gpu: Literal["T4", "A100", "CPU"] = "T4"
+    gcp_enabled: bool = False
+
+
+NOTEBOOK_FILES = {
+    "VisionLab-PaDiM-Screw.ipynb": {
+        "title": "PaDiM 螺钉表面缺陷检测",
+        "accelerator": "T4 / A100 GPU",
+        "summary": "ResNet-18 特征提取 + 逐位置方差建模，支持 MVTec AD screw 评估与开发包导出。",
+    },
+    "VisionLab-PatchCore-Screw.ipynb": {
+        "title": "PatchCore 特征库缩库消融",
+        "accelerator": "T4 / A100 GPU",
+        "summary": "Wide ResNet-50-2 局部特征库 + 10%/1% 采样对照，可导入 PaDiM 开发包同图对比。",
+    },
+    "VisionLab-ZXing-DataMatrix.ipynb": {
+        "title": "ZXing-C++ Data Matrix 读码复验",
+        "accelerator": "CPU / T4",
+        "summary": "48 编码 × 11 退化条件合成读码验证，支持冻结复验与零误读检查。",
+    },
+}
+
+
+def get_execution_policy(engine):
+    with engine.connect() as db:
+        raw = db.scalar(
+            select(settings.c.payload).where(settings.c.id == "execution_policy")
+        )
+    explicit = raw is not None
+    policy = ExecutionPolicy.model_validate(raw or {}).model_dump()
+    return {
+        **policy,
+        "explicit": explicit,
+        "platform": sys.platform,
+    }
+
+
+def require_gcp_enabled(engine):
+    pol = get_execution_policy(engine)
+    if not pol["gcp_enabled"]:
+        raise HTTPException(
+            403,
+            "GCP 云端计算当前处于暂缓锁定状态。如需恢复使用，请先在「运行策略」中显式开启 GCP 开关。",
+        )
 
 
 class Grouping(Strict):
@@ -252,8 +313,8 @@ def summarize(exp):
 
 def find(db, item):
     result = db.scalar(select(items.c.payload).where(items.c.id == item))
-    if result is None:
-        raise HTTPException(404, "找不到这条记录")
+    if result is None or result.get("lifecycle"):
+        raise HTTPException(404, "记录不存在或已收起，请在项目库恢复。")
     return result
 
 
@@ -320,9 +381,10 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     api = APIRouter(prefix="/api/research", dependencies=[Depends(authorize)])
     if operations is None:
         operations = {}
+    active_jobs = set()
     api.include_router(monitor_router(engine, operations))
-    api.include_router(job_router(engine, operations))
-    api.include_router(model_router(engine, transport, secret_store, operations))
+    api.include_router(job_router(engine, operations, active_jobs))
+    api.include_router(model_router(engine, transport, secret_store, operations, active_jobs))
 
     @api.get("/loop-examples/{name}")
     def example_run(name: str):
@@ -336,8 +398,53 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
 
         return Response(brief(example(name)), media_type="text/plain")
 
+    @api.get("/execution-policy")
+    def read_execution_policy():
+        return get_execution_policy(engine)
+
+    @api.post("/execution-policy")
+    def save_execution_policy(spec: ExecutionPolicy):
+        payload = spec.model_dump()
+        with engine.begin() as db:
+            db.execute(settings.delete().where(settings.c.id == "execution_policy"))
+            db.execute(
+                settings.insert().values(id="execution_policy", payload=payload)
+            )
+        return get_execution_policy(engine)
+
+    @api.get("/notebooks")
+    def list_notebooks():
+        nb_dir = ROOT / "notebooks"
+        out = []
+        for fname, meta in NOTEBOOK_FILES.items():
+            p = nb_dir / fname
+            if p.is_file():
+                out.append(
+                    dict(
+                        file=fname,
+                        size=p.stat().st_size,
+                        **meta,
+                    )
+                )
+        return out
+
+    @api.get("/notebooks/{filename}")
+    def download_notebook(filename: str):
+        if filename not in NOTEBOOK_FILES:
+            raise HTTPException(404, "未找到该 Colab Notebook 模板")
+        p = (ROOT / "notebooks" / filename).resolve()
+        if not p.is_file() or p.parent != (ROOT / "notebooks").resolve():
+            raise HTTPException(404, "Notebook 文件不可用")
+        return FileResponse(
+            p,
+            filename=filename,
+            media_type="application/x-ipynb+json",
+            headers={"Cache-Control": "no-store"},
+        )
+
     @api.post("/gce/quota")
     def gce_quota():
+        require_gcp_enabled(engine)
         from .gce import quota_status
 
         try:
@@ -348,10 +455,23 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     @api.get("")
     def catalog():
         with engine.connect() as db:
+            rows = list(db.scalars(select(items.c.payload)))
+        active = {r["id"] for r in rows if not r.get("lifecycle")}
+        # Hide a temporarily unavailable parent without erasing its stored link.
+        return sorted(
+            (dict(r, project="", parent_hidden=True)
+             if r.get("project") and r["project"] not in active else r
+             for r in rows if r["id"] in active),
+            key=lambda r: r["updated"], reverse=True,
+        )
+
+    @api.get("/inactive")
+    def inactive():
+        with engine.connect() as db:
             return sorted(
-                db.scalars(select(items.c.payload)),
-                key=lambda r: r["updated"],
-                reverse=True,
+                ({k: r[k] for k in ("id", "name", "kind", "revision", "lifecycle", "moved_at")}
+                 for r in db.scalars(select(items.c.payload)) if r.get("lifecycle")),
+                key=lambda r: -r["moved_at"],
             )
 
     @api.post("/studies")
@@ -361,6 +481,40 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     @api.post("/experiments")
     def experiment(spec: Experiment):
         return save(engine, spec)
+
+    def move(item, state):
+        with engine.begin() as db:
+            if db.dialect.name == "sqlite":
+                db.execute(items.update().where(items.c.id == item).values(revision=items.c.revision))
+            row = db.scalar(select(items.c.payload).where(items.c.id == item).with_for_update())
+            if not row:
+                raise HTTPException(404, "找不到这条记录")
+            if state:
+                active_loop = db.scalar(select(loops.c.id).where(loops.c.active == item))
+                busy = any(c.get("status") == "调用中" for c in
+                           db.scalars(select(ledger.c.payload).where(ledger.c.item == item)))
+                if busy or active_loop or any(key[0] == item for key in active_jobs.copy()):
+                    raise HTTPException(409, "项目有运行中的任务，请等候结束或先取消。")
+                row.update(lifecycle=state, moved_at=time.time_ns() // 1_000_000)
+            else:
+                row.pop("lifecycle", None)
+                row.pop("moved_at", None)
+            db.execute(items.update().where(items.c.id == item).values(payload=row))
+        return dict(id=item, kind=row["kind"], lifecycle=state,
+                    deleted=item if state == "trash" else None)
+
+    @api.delete("/items/{item}")
+    @api.post("/items/{item}/delete")
+    def trash(item: str):
+        return move(item, "trash")
+
+    @api.post("/items/{item}/archive")
+    def archive(item: str):
+        return move(item, "archive")
+
+    @api.post("/items/{item}/restore")
+    def restore(item: str):
+        return move(item, "")
 
     @api.get("/items/{item}/history")
     def timeline(item: str):
@@ -378,6 +532,7 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     @api.get("/items/{item}/{version}/source")
     def source(item: str, version: int):
         with engine.connect() as db:
+            find(db, item)
             obj = db.scalar(
                 select(sources.c.payload).where(sources.c.id == digest([item, version]))
             )

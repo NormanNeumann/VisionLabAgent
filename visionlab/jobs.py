@@ -11,6 +11,7 @@ from . import gce, tracker
 from .store import digest
 from .monitor import current, links
 from .policy import Strict
+from .research import get_execution_policy, require_gcp_enabled
 
 
 class Job(Strict):
@@ -26,13 +27,15 @@ class Job(Strict):
     optimize: bool = False
 
 
-def router(engine, operations=None):
+def router(engine, operations=None, active_jobs=None):
+    active_jobs = set() if active_jobs is None else active_jobs
     api = APIRouter()
     lock = threading.Lock()
     running = set()
 
-    def execute(args, token):
+    def execute(args, token, item):
         try:
+            require_gcp_enabled(engine)
             gce.command(args)
         except Exception:
             # The runner records a sanitized failure in the project monitor.
@@ -40,13 +43,20 @@ def router(engine, operations=None):
         finally:
             with lock:
                 running.discard(token)
+                active_jobs.discard((item, args.run_id))
 
     @api.get("/runtime")
     def info():
-        return dict(project=gce.PROJECT, zones=gce.ZONES, cloud_only=True)
+        return dict(
+            project=gce.PROJECT,
+            zones=gce.ZONES,
+            cloud_only=True,
+            policy=get_execution_policy(engine),
+        )
 
     @api.post("/runtime/instances")
     def instances():
+        require_gcp_enabled(engine)
         try:
             return gce.instances()
         except ValueError as exc:
@@ -54,6 +64,7 @@ def router(engine, operations=None):
 
     @api.post("/items/{item}/run", status_code=202)
     def submit(item: str, spec: Job, background: BackgroundTasks):
+        require_gcp_enabled(engine)
         training = spec.mode == "screw"
         if not spec.authorize_upload or spec.project != gce.PROJECT:
             raise HTTPException(403, "需确认目标项目、上传范围和作业时限")
@@ -84,6 +95,7 @@ def router(engine, operations=None):
                     links.insert().values(id=key, payload=dict(run=run, source="local"))
                 )
             running.add(target)
+            active_jobs.add((item, run))
         args = Namespace(
             prepare=False,
             zxing=not training,
@@ -99,7 +111,7 @@ def router(engine, operations=None):
             ),
             optimize=spec.optimize,
         )
-        background.add_task(execute, args, target)
+        background.add_task(execute, args, target, item)
         return dict(run=run)
 
     if operations is not None:

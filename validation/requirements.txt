@@ -1,0 +1,2 @@
+# Lightweight digits example on macOS, Linux and Colab.
+scikit-learn>=1.5,<2
