@@ -10,7 +10,7 @@ import pytest
 
 from visionlab import local_worker, pipeline
 from visionlab.store import ROOT
-from test_v05_redesign import make_client, setup_model, API, STUDY, DOCS, VALID_PLAN
+from test_v05_redesign import approve_verification, make_client, setup_model, API, STUDY, DOCS, VALID_PLAN
 
 
 def run_worker(path, seconds=15):
@@ -433,6 +433,7 @@ def test_mac_workbench_real_digits_and_plan_link(tmp_path, monkeypatch):
     assert result.status_code == 202, result.text
     for _ in range(450):
         job = c.get(STUDIO + "/run-local/status?revision=1").json()
+        approve_verification(c, STUDIO + "/run-local", job)
         if job["status"] != "running":
             break
         time.sleep(0.1)

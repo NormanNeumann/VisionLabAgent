@@ -279,6 +279,42 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
 
   let localPollTimer = null;
 
+  function verificationPanel(job, enabled) {
+    const review = job.review;
+    const panel = el('section', '', 'v4-step');
+    const reason = el('input', '');
+    reason.placeholder = '请说明本次复验决定的理由';
+    reason.maxLength = 500;
+    reason.setAttribute('aria-label', '复验审批理由');
+    const confirm = button('批准本次复验', () => decide('approve'), 'primary');
+    const stop = button('驳回并停止', () => decide('reject'), 'negative');
+    confirm.disabled = !enabled;
+    async function decide(action) {
+      if (!reason.value.trim()) { reason.focus(); fail(Error('请填写复验审批理由')); return; }
+      confirm.disabled = stop.disabled = true;
+      try {
+        await researchAPI(api + '/run-local/' + job.id + '/decision', {
+          revision, fingerprint:review.fingerprint, action, reason:reason.value.trim()
+        });
+        error.textContent = '';
+        await pollLocalJob();
+      } catch (e) {
+        fail(e);
+        confirm.disabled = !enabled;
+        stop.disabled = false;
+      }
+    }
+    panel.append(el('h3', '开发阶段已结束 · 等待封存复验审批'),
+      el('p', (review.candidate ? '冻结候选 ' + review.candidate + ' 与基线配对复验' : '没有合格候选，仅复核原始基线') +
+        '。审批截止 ' + new Date(job.deadline * 1000).toLocaleString() + '，逾期自动停止。'),
+      el('p', '开发集 ' + review.metric + ' · ' + review.scores.map(([name,value]) => name + ' ' + value).join(' / ')),
+      el('p', review.samples == null ? '未提交样本清单，无法核验跨运行隔离。' :
+        '封存集 ' + review.samples + ' 个样本。批准后即登记为已使用，同一研究跨版本查重。', 'v4-warn'),
+      el('small', '请先核对开发集结果。审批编号 ' + review.fingerprint.slice(0,12)),
+      reason, row(confirm, stop));
+    return panel;
+  }
+
   async function renderExecutionRunners() {
     const pol = executionPolicy.current();
 
@@ -312,7 +348,9 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       colabPane.replaceChildren(); gcpPane.replaceChildren();
       return;
     }
-    if (!pol.allow_local_mac) {
+    if (state.localJob?.status === 'running' && state.localJob.review?.state === 'pending') {
+      macPane.append(verificationPanel(state.localJob, pol.allow_local_mac));
+    } else if (!pol.allow_local_mac) {
       macPane.append(el('p', '当前为默认硬约束状态：禁止在 Mac 上运行实验。打开上方开关即可授权本机运行轻量级验证或自定义适配器脚本。', 'v4-warn'));
     } else {
       const adapterSel = el('select', '');
@@ -350,6 +388,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
           });
           state.localJob = job;
           runStatus.textContent = '已启动本地运行（' + job.adapter + '），正在实时写入大屏…';
+          renderExecutionRunners();
           pollLocalJob();
         } catch (e) { fail(e); runBtn.disabled = false; }
       }, 'primary');
@@ -363,11 +402,14 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         const j = state.localJob;
         runStatus.textContent = j.status === 'running'
           ? `本地运行中：${j.adapter}…`
+          : j.review?.state === 'rejected' ? '已驳回复验，保留开发集结果，未放行封存集。'
           : j.status === 'completed'
             ? `最近本地运行已完成：${j.adapter}（已自动导入实时大屏与轮后分析）`
             : `最近本地运行失败：${j.error || '请检查适配器脚本'}`;
       }
-      if (state.localJob?.status === 'uncertain') {
+      if (state.localJob?.status === 'running') {
+        macPane.append(runStatus);
+      } else if (state.localJob?.status === 'uncertain') {
         const lost = state.localJob;
         const [confirmBox, confirmed] = check('已核对原进程停止，保留证据并解除锁定，不重新运行。');
         const release = button('确认中断', async () => {
@@ -476,8 +518,11 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     if (!root.isConnected) return;
     try {
       const st = await researchAPI(api + '/run-local/status?revision=' + revision);
+      const prev = state.localJob;
       state.localJob = st;
-      if (st.trace_id && st.status === 'running') {
+      const changed = prev?.id !== st.id || prev?.review?.state !== st.review?.state;
+      if (st.status === 'running' && changed) renderExecutionRunners();
+      if (st.trace_id && st.status === 'running' && (changed || st.review?.state !== 'pending' || !state.trace)) {
         await fetchTrace(st.trace_id);
       }
       if (st.status === 'running') {

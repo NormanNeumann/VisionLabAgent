@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from . import local_worker, governance
+from . import local_worker, governance, holdout
 from .research import local_runs
 import sys
 import threading
@@ -48,6 +48,10 @@ class PlanRequest(Strict):
 class Upload(Strict):
     revision: int = Field(ge=1)
     text: str = Field(min_length=1, max_length=4_000_000)
+
+
+class VerifyDecision(governance.Decision):
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class LocalRunRequest(Strict):
@@ -228,6 +232,7 @@ def router(engine, model_access, active_jobs=None):
     api = APIRouter(prefix="/items/{item}/studio")
     a = study_artifacts
     local_lock = threading.Lock()
+    review_changed = threading.Condition(local_lock)
     local_jobs: dict[tuple[str, int], dict] = {}
 
     def study(db, item, revision):
@@ -646,6 +651,46 @@ def router(engine, model_access, active_jobs=None):
             ),
         )
 
+    def save_review(item, revision, job, review, actor):
+        # Caller holds local_lock. Publish in-memory state only after durable audit.
+        with engine.begin() as db:
+            governance.lock_record(db, item, revision)
+            if review["state"] != "rejected":
+                governance.require_execution(db, item, revision)
+            changed = db.execute(
+                local_runs.update()
+                .where(local_runs.c.id == job["id"], local_runs.c.active == item)
+                .values(payload=dict(job, review=review))
+            )
+            if not changed.rowcount:
+                raise HTTPException(409, "作业已失效")
+            governance.record(
+                db, item, revision, "verify", job["id"], review["state"],
+                actor=actor, trace_id=job["trace_id"], fingerprint=review["fingerprint"],
+                candidate=review["candidate"], reason=review.get("reason", ""),
+            )
+        job["review"] = review
+
+    @api.post("/run-local/{token}/decision")
+    def decide_verify(item: str, token: str, spec: VerifyDecision):
+        reason = spec.reason.strip()
+        if not reason:
+            raise HTTPException(422, "请填写复验审批理由")
+        with review_changed:
+            job = local_jobs.get((item, spec.revision))
+            review = (job or {}).get("review", {})
+            if (
+                not job or job["id"] != token or job["status"] != "running"
+                or review.get("state") != "pending"
+                or review["fingerprint"] != spec.fingerprint
+                or time.time() >= job["deadline"]
+            ):
+                raise HTTPException(409, "复验申请已失效，请刷新运行状态")
+            state = "approved" if spec.action == "approve" else "rejected"
+            save_review(item, spec.revision, job, dict(review, state=state, reason=reason), "local_user")
+            review_changed.notify_all()
+            return dict(job)
+
     @api.post("/run-local", status_code=202)
     def run_local(item: str, spec: LocalRunRequest):
         pol = get_execution_policy(engine)
@@ -774,6 +819,55 @@ def router(engine, model_access, active_jobs=None):
                         trace_id=job_state["trace_id"],
                     )
 
+        def recheck():
+            with engine.connect() as db:
+                governance.require_execution(db, item, spec.revision)
+            if sys.platform == "darwin" and not get_execution_policy(engine)["allow_local_mac"]:
+                raise ValueError("本机执行开关已关闭")
+
+        def checkpoint(stage, candidate, deadline):
+            recheck()
+            with engine.connect() as db:
+                trace = read(db, item, spec.revision, job_state["trace_id"])
+                contract = json.loads(trace["text"].split("\n", 1)[0])["contract"]
+                manifest = contract.get("manifest")
+                if stage == "baseline":
+                    if not contract.get("simulated"):
+                        try:
+                            holdout.check_history(db, item, trace["id"], manifest)
+                        except ValueError:
+                            job_state["history_blocked"] = True
+                            raise
+                    return
+            if contract.get("simulated"):
+                return
+            development = pipeline.parse(trace["text"])
+            metric = contract["metric"]
+            automatic = charter.get("governance_mode") == "autonomous" and bool(manifest)
+            review = dict(
+                state="approved" if automatic else "pending",
+                candidate=candidate,
+                samples=len(manifest["held"]["ids"]) if manifest else None,
+                metric=metric,
+                scores=[
+                    [row["variant"]["key"], row["metrics"][metric]]
+                    for row in development["rounds"]
+                ],
+                fingerprint=digest([run_token, request_hash, trace["text"], candidate]),
+                reason="任务书预授权" if automatic else "",
+            )
+            with review_changed:
+                save_review(item, spec.revision, job_state, review, "worker")
+                decided = review_changed.wait_for(
+                    lambda: job_state["review"]["state"] != "pending",
+                    timeout=max(0, deadline - time.monotonic()),
+                )
+                if not decided:
+                    raise TimeoutError("等待复验审批超时，未放行封存集")
+                if job_state["review"]["state"] != "approved":
+                    raise ValueError("已驳回复验，保留开发集结果，未放行封存集")
+            recheck()
+
         def worker():
             def publish(text):
                 saved = upsert_trace(item, spec.revision, text, local=True)
@@ -783,13 +877,7 @@ def router(engine, model_access, active_jobs=None):
                         persist()
 
             try:
-                with engine.connect() as db:
-                    governance.require_execution(db, item, spec.revision)
-                if (
-                    sys.platform == "darwin"
-                    and not get_execution_policy(engine)["allow_local_mac"]
-                ):
-                    raise ValueError("本机执行开关已关闭")
+                recheck()
                 local_worker.run(
                     dict(
                         path=str(candidate_path),
@@ -803,6 +891,7 @@ def router(engine, model_access, active_jobs=None):
                         human_override=charter.get("human_override", False),
                     ),
                     publish,
+                    checkpoint=checkpoint,
                 )
                 final = dict(status="completed", ended=time.time())
             except Exception as exc:
@@ -822,6 +911,8 @@ def router(engine, model_access, active_jobs=None):
                 final = dict(status="failed", ended=time.time(), error=detail)
 
             with local_lock:
+                if job_state.get("review", {}).get("state") == "pending":
+                    job_state["review"] = dict(job_state["review"], state="expired")
                 job_state.update(final)
                 try:
                     persist(finished=True)
@@ -856,6 +947,8 @@ def router(engine, model_access, active_jobs=None):
             )
             if not job or (item, token) in active_jobs or time.time() < job["deadline"]:
                 raise HTTPException(409, "未到时限、作业仍在运行或已经核对。")
+            if job.get("review", {}).get("state") == "pending":
+                job["review"] = dict(job["review"], state="expired")
             job.update(
                 status="failed",
                 ended=time.time(),

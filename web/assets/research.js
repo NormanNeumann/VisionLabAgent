@@ -47,7 +47,12 @@ const research = (() => {
         await researchAPI('/items/' + encodeURIComponent(item.id) + '/' + action, {});
         await reloadCatalog();
         dlg.close();
-        if (selected?.id === item.id) {
+        if (selected && page === 'projects') {
+          // Drop the stale detail without navigating away from the recovery controls.
+          if (selected.id === item.id || selected.id === item.project || selected.project === item.id) {
+            surface('welcome');
+          }
+        } else if (selected?.id === item.id) {
           selected = null; snapshot = null;
           if (location.hash) history.pushState(null, '', location.pathname + location.search);
           showHome();

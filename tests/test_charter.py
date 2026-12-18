@@ -5,7 +5,7 @@ import json
 import time
 import pytest
 
-from test_v05_redesign import API, STUDY, make_client
+from test_v05_redesign import API, STUDY, make_client, approve_verification
 from test_p0 import BASE, STUDIO, context
 from visionlab import pipeline as p
 from visionlab.acceptance import (
@@ -144,6 +144,7 @@ def test_real_run_replay_after_restart(tmp_path):
     assert c.post(RUN, json=dict(REQUEST, max_trials=2)).status_code == 409
     for _ in range(500):
         job = c.get(RUN + "/status?revision=1").json()
+        approve_verification(c, RUN, job)
         if job["status"] != "running":
             break
         time.sleep(0.1)
@@ -151,7 +152,8 @@ def test_real_run_replay_after_restart(tmp_path):
     c2, _ = make_client(tmp_path)
     assert c2.post(RUN, json=REQUEST).json()["status"] == "completed"
     assert c2.get(RUN + "/status?revision=1").json()["id"] == original["id"]
-    assert len(c2.get(PATH).json()["audit"]) == 2
+    audit = c2.get(PATH).json()["audit"]
+    assert sorted(e["result"] for e in audit) == ["approved", "authorized", "completed", "pending"]
     trace = c2.get(STUDIO + "/trace/" + job["trace_id"] + "?revision=1").json()
     assert trace["contract"]["checks"][0]["kind"] == "delta"
     assert all(

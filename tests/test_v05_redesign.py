@@ -52,6 +52,16 @@ STAGE = dict(
 VALID_PLAN = dict(reproduce=STAGE, experiment=STAGE, verify=STAGE, gaps=["待核实真实分布"])
 
 
+def approve_verification(client, endpoint, job, revision=1):
+    if job.get("review", {}).get("state") == "pending":
+        response = client.post(
+            endpoint + "/" + job["id"] + "/decision",
+            json=dict(action="approve", reason="checked development evidence",
+                      revision=revision, fingerprint=job["review"]["fingerprint"]),
+        )
+        assert response.is_success, response.text
+
+
 def make_client(tmp_path, handler=None):
     db_path = tmp_path / "app.db"
     engine = connect("sqlite:///" + str(db_path))
@@ -169,8 +179,9 @@ def test_execution_policy_hard_constraints_mac_colab_gcp(tmp_path, monkeypatch):
         json=dict(revision=1, adapter=str(adapter), authorize_local=True),
     )
     assert job.status_code == 202, job.text
-    for _ in range(40):
+    for _ in range(200):
         st = c.get(API + "/items/cvstudy/studio/run-local/status?revision=1").json()
+        approve_verification(c, API + "/items/cvstudy/studio/run-local", st)
         if st["status"] in ("completed", "failed"):
             break
         time.sleep(0.05)

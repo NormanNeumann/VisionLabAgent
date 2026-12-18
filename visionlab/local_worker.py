@@ -18,7 +18,7 @@ def _child():
     import resource
     from . import pipeline
 
-    spec = json.load(sys.stdin)
+    spec = json.loads(sys.stdin.readline())
     resource.setrlimit(resource.RLIMIT_CPU, (spec["seconds"], spec["seconds"] + 1))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
@@ -70,18 +70,34 @@ def _child():
         with open(spec["log"], "x", encoding="utf-8") as stream:
             stream.write(json.dumps(summary) + "\n")
         return
+    def checkpoint(stage, candidate=None):
+        # Publish the complete request only after the trace prefix has been flushed.
+        stream.flush()
+        marker = Path(spec["log"]).with_suffix("." + stage)
+        tmp = marker.with_suffix(".tmp")
+        tmp.write_text(json.dumps(candidate.key if candidate else ""), encoding="utf-8")
+        tmp.replace(marker)
+        if sys.stdin.readline() != stage + "\n":
+            raise RuntimeError("未获得阶段授权")
+
+    def send(line):
+        stream.write(line)
+        if spec["gated"] and json.loads(line)["seq"] == 1:
+            checkpoint("baseline")
+
     with open(spec["log"], "x", encoding="utf-8", buffering=1) as stream:
         pipeline.drive(
             contract,
             baseline,
             candidates,
             module["evaluate"],
-            stream.write,
+            send,
             splits=splits,
+            before_verify=(lambda v: checkpoint("verify", v)) if spec["gated"] else None,
         )
 
 
-def run(spec, publish):
+def run(spec, publish, *, checkpoint=None):
     """Watch wall time including import/setup. Capture only complete protocol lines."""
     with tempfile.TemporaryDirectory(prefix="vl-worker-") as folder:
         log = Path(folder) / "trace.jsonl"
@@ -140,20 +156,32 @@ def run(spec, publish):
                 last = end
 
         try:
-            with proc.stdin:
-                proc.stdin.write(json.dumps(dict(spec, log=str(log))).encode())
+            pending = ["baseline", "verify"] if checkpoint else []
+            request = dict(spec, log=str(log), gated=bool(checkpoint))
+            proc.stdin.write(json.dumps(request).encode() + b"\n")
+            proc.stdin.flush()
             while proc.poll() is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("本机轻量实验达到时限，已停止进程组")
                 try:
-                    proc.wait(timeout=min(0.4, remaining))
+                    proc.wait(timeout=min(0.1 if pending else 0.4, remaining))
                 except subprocess.TimeoutExpired:
-                    flush()
+                    if pending and (marker := log.with_suffix("." + pending[0])).is_file():
+                        flush()
+                        stage = pending.pop(0)
+                        checkpoint(stage, json.loads(marker.read_text()), deadline)
+                        if expired.is_set() or time.monotonic() >= deadline:
+                            raise TimeoutError("本机实验审批已超时")
+                        proc.stdin.write((stage + "\n").encode())
+                        proc.stdin.flush()
+                    else:
+                        flush()
         finally:
             alarm.cancel()
             stop_group()
             proc.wait()
+            proc.stdin.close()
             flush()
         if expired.is_set():
             raise TimeoutError("本机轻量实验达到时限，已停止进程组")

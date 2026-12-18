@@ -451,7 +451,7 @@ def parse(text):
     return inspect(parsed)
 
 
-def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None):
+def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None, before_verify=None):
     """Experiment hosts provide trusted callables. No imports, paths or shell strings from a model."""
     if (
         not candidates
@@ -565,6 +565,8 @@ def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None
                 break
         inspect(events)
         approved = winner(contract, results)
+        if before_verify:
+            before_verify(approved)
         measure(
             baseline, "verify_base", held, "锁定开发阶段结果后，在独立分区重新测量基线"
         )

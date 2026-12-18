@@ -14,8 +14,13 @@ from playwright.sync_api import expect, sync_playwright
 def check(page, url):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
-    page.on("response", lambda r: errors.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on(
+        "console", lambda msg: errors.append(msg.text) if msg.type == "error" else None
+    )
+    page.on(
+        "response",
+        lambda r: errors.append(f"{r.status} {r.url}") if r.status >= 400 else None,
+    )
     page.set_default_timeout(10000)
     page.goto(url)
     projects = page.locator('[data-page="projects"]').first
@@ -29,7 +34,10 @@ def check(page, url):
     expect(current).to_have_text("能否保持准确率？")
     address = page.url
 
-    for action, proposal in [("批准并签发新版本", "提高准确率？"), ("驳回并记录人工覆写", "放宽阈值？")]:
+    for action, proposal in [
+        ("批准并签发新版本", "提高准确率？"),
+        ("驳回并记录人工覆写", "放宽阈值？"),
+    ]:
         page.get_by_role("button", name="编辑研究", exact=True).click()
         question.fill(proposal)
         page.locator("#revision-reason").fill("复核开发集表现")
@@ -46,7 +54,9 @@ def check(page, url):
         expect(reason).to_have_count(0)
         expect(current).to_have_text("提高准确率？")
         expect(page.locator("#overview .title-row .pill-info")).to_have_text("v2")
-    override = page.locator(".charter-card").get_by_text("该版本含人工覆写", exact=False)
+    override = page.locator(".charter-card").get_by_text(
+        "该版本含人工覆写", exact=False
+    )
     expect(override).to_be_visible()
     print("PASS: submit, reload, approve v2, reject and retain v2")
 
@@ -55,6 +65,9 @@ def check(page, url):
         active = page.locator("#brief-list .item-row")
         page.locator("#brief-list").get_by_role("button", name=action).click()
         page.locator("#delete-item-confirm").click()
+        expect(page.locator("#delete-item-dialog")).not_to_be_visible()
+        expect(page.locator('[data-panel="projects"]')).to_be_visible()
+        expect(page).to_have_url(url + "#projects")
         expect(active).to_have_count(0)
         page.reload()
         page.locator('[data-panel="projects"] summary').click()
@@ -66,6 +79,21 @@ def check(page, url):
         expect(override).to_be_visible()
         expect(page).to_have_url(address)
         print("PASS:", action, "and restore same study with revision and override")
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    page.get_by_label("Mac 本地轻量执行：硬约束锁定").check()
+    for decision in ("驳回并停止", "批准本次复验"):
+        page.get_by_label("我已审阅此脚本").check()
+        page.get_by_role("button", name="在 Mac 本地运行轻量实验").click()
+        reason = page.get_by_label("复验审批理由")
+        expect(reason).to_be_visible(timeout=45000)
+        expect(page.get_by_text("封存集 899 个样本", exact=False)).to_be_visible()
+        page.reload()
+        page.get_by_text("实验执行与实时大屏", exact=True).click()
+        reason.fill("核对复验范围")
+        page.get_by_role("button", name=decision).click()
+        result = "已驳回复验" if decision.startswith("驳回") else "最近本地运行已完成"
+        expect(page.get_by_text(result, exact=False)).to_be_visible(timeout=30000)
+        print("PASS: digits", decision)
     assert not errors, errors
 
 
@@ -76,8 +104,14 @@ def main():
         os.environ["VL_DB"] = str(Path(folder) / "monitor.db")
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config("visionlab.api:create_app", factory=True, log_level="warning"))
-        task = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                "visionlab.api:create_app", factory=True, log_level="warning"
+            )
+        )
+        task = threading.Thread(
+            target=server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
         task.start()
         try:
             for _ in range(200):
