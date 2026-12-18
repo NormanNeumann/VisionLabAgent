@@ -29,3 +29,8 @@ jobs:
           VL_TEST_MYSQL: mysql+pymysql://root:ephemeral-test-only@127.0.0.1:3306/visionlab_test
       - run: node --test tests/*.test.cjs
       - run: python -m scripts.benchmark
+      - name: Check study approvals and recovery in Chromium
+        run: |
+          python -m pip install playwright==1.66.0
+          python -m playwright install chromium --only-shell
+          python -m scripts.browser_check
