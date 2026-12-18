@@ -29,7 +29,7 @@ PORTS = {
     "runtime.submit": (
         "提交研究委托",
         "item, revision, mode, project, vm, zone, minutes, authorize_upload, optimize, data?, weights?",
-        "run",
+        "run (zxing) or state, id, fingerprint, spec (screw)",
     ),
     "runtime.control": (
         "暂停、恢复及取消作业",

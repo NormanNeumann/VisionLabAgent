@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError
 from sqlalchemy import select
 
+from . import probes
 from .policy import Strict
 from .store import digest
 from .research import (
@@ -20,6 +21,7 @@ from .research import (
     loops,
     revisions,
     study_artifacts,
+    training_requests,
 )
 
 
@@ -34,6 +36,29 @@ class Decision(Strict):
     revision: int = Field(ge=1)
     action: Literal["approve", "reject"]
     reason: str = Field(min_length=1, max_length=500)
+
+
+class BoundDecision(Decision):
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def budget_review(proposal):
+    """Derive the gate even for amendments pending before this version."""
+    diff = proposal["diff"]
+    limit = diff.get("token_budget_k")
+    if "budget" not in diff and not (
+        limit
+        and limit["before"] is not None
+        and (limit["after"] is None or limit["after"] > limit["before"])
+    ):
+        return None
+    fingerprint = digest(
+        [proposal["id"], proposal["snapshot"], proposal["evidence_hash"], diff]
+    )
+    saved = proposal.get("budget_review", {})
+    if saved.get("fingerprint") == fingerprint:
+        return saved
+    return dict(state="pending", fingerprint=fingerprint)
 
 
 def lock_record(db, item, revision):
@@ -97,6 +122,27 @@ def record(
     )
 
 
+def expire_training(db, item, revision):
+    """Called under the charter lock when an outstanding upload consent goes stale."""
+    key = digest([item, revision])
+    request = db.scalar(
+        select(training_requests.c.payload).where(training_requests.c.id == key)
+    )
+    if request:
+        db.execute(training_requests.delete().where(training_requests.c.id == key))
+        record(
+            db,
+            item,
+            revision,
+            "training",
+            request["id"],
+            "expired",
+            actor="worker",
+            fingerprint=request["fingerprint"],
+            reason="任务书已更新",
+        )
+
+
 def review(row):
     questions = {}
     if not any(r["direction"] != "observe" for r in row.get("rules", [])):
@@ -134,6 +180,77 @@ def amended(row, changes):
     return new, diff
 
 
+def create_proposal(db, item, row, spec, source, proof, actor="local_user"):
+    new, diff = amended(row, spec.changes)
+    key = uuid.uuid4().hex
+    proposal = dict(
+        id=key,
+        revision=spec.revision,
+        state="pending",
+        created=time.time_ns() // 1_000_000,
+        diff=diff,
+        reason=spec.reason,
+        evidence_id=spec.evidence_id,
+        source=source,
+        snapshot=digest(row),
+        evidence_hash=digest(proof),
+        questions=review(new),
+    )
+    if gate := budget_review(proposal):
+        proposal["budget_review"] = gate
+    if source == "probe":
+        proposal["finding"] = proof["probe"]
+        proposal["trace_id"] = proof["trace_id"]
+        proposal["adapter_sha256"] = proof["adapter_sha256"]
+    db.execute(
+        amendments.insert().values(
+            id=key,
+            item=item,
+            revision=spec.revision,
+            state="pending",
+            payload=proposal,
+        )
+    )
+    record(
+        db,
+        item,
+        spec.revision,
+        "propose",
+        key,
+        "pending",
+        evidence_id=spec.evidence_id,
+        actor=actor,
+    )
+    return proposal
+
+
+def propose_finding(db, item, row, job):
+    finding = job["probe"]
+    changes = probes.suggestion(row, finding)
+    record(
+        db,
+        item,
+        row["revision"],
+        "probe",
+        job["id"],
+        "blocked",
+        actor="worker",
+        reason=finding["message"],
+        finding=finding,
+        trace_id=job["trace_id"],
+        adapter_sha256=job["adapter_sha256"],
+    )
+    if not changes:
+        return
+    spec = Proposal(
+        revision=row["revision"],
+        evidence_id=job["id"],
+        reason=finding["message"],
+        changes=changes,
+    )
+    create_proposal(db, item, row, spec, "probe", job, actor="worker")
+
+
 def router(engine, active_jobs):
     api = APIRouter(prefix="/items/{item}/amendments")
 
@@ -157,6 +274,9 @@ def router(engine, active_jobs):
                     select(amendments.c.payload).where(amendments.c.item == item)
                 )
             )
+            for p in proposals:
+                if p["state"] == "pending" and (gate := budget_review(p)):
+                    p["budget_review"] = gate
             events = list(
                 db.scalars(select(audit.c.payload).where(audit.c.item == item))
             )
@@ -191,43 +311,24 @@ def router(engine, active_jobs):
                 ):
                     raise HTTPException(409, "证据与该版本不符或来源不可用")
                 source = proof.kind
-            new, diff = amended(row, spec.changes)
-            key = uuid.uuid4().hex
-            proposal = dict(
-                id=key,
-                revision=spec.revision,
-                state="pending",
-                created=time.time_ns() // 1_000_000,
-                diff=diff,
-                reason=spec.reason,
-                evidence_id=spec.evidence_id,
-                source=source,
-                snapshot=digest(row),
-                evidence_hash=digest(row if source == "charter" else proof.payload),
-                questions=review(new),
-            )
-            db.execute(
-                amendments.insert().values(
-                    id=key,
-                    item=item,
-                    revision=spec.revision,
-                    state="pending",
-                    payload=proposal,
-                )
-            )
-            record(
+            return create_proposal(
                 db,
                 item,
-                spec.revision,
-                "propose",
-                key,
-                "pending",
-                evidence_id=spec.evidence_id,
+                row,
+                spec,
+                source,
+                row if source == "charter" else proof.payload,
             )
-            return proposal
+
+    @api.post("/{key}/budget-decision")
+    def decide_budget(item: str, key: str, spec: BoundDecision):
+        return process(item, key, spec, budget=True)
 
     @api.post("/{key}/decision")
     def decide(item: str, key: str, spec: Decision):
+        return process(item, key, spec, budget=False)
+
+    def process(item, key, spec, *, budget):
         with engine.begin() as db:
             row = editable(db, item, spec.revision)
             if not spec.reason.strip():
@@ -242,13 +343,52 @@ def router(engine, active_jobs):
             if not p or p["snapshot"] != digest(row):
                 raise HTTPException(409, "提案已处理或任务书已变化")
             now = time.time_ns() // 1_000_000
+            gate = budget_review(p)
+            if budget:
+                if (
+                    not gate
+                    or gate["state"] != "pending"
+                    or gate["fingerprint"] != spec.fingerprint
+                ):
+                    raise HTTPException(409, "预算申请已失效，请重新审阅")
+                result = "approved" if spec.action == "approve" else "rejected"
+                p["budget_review"] = dict(
+                    gate,
+                    state=result,
+                    decided=now,
+                    reviewer="local_user",
+                    reason=spec.reason,
+                )
+                record(
+                    db,
+                    item,
+                    spec.revision,
+                    "budget",
+                    key,
+                    result,
+                    reason=spec.reason,
+                    fingerprint=spec.fingerprint,
+                    changes={
+                        k: p["diff"][k]
+                        for k in ("budget", "token_budget_k")
+                        if k in p["diff"]
+                    },
+                )
+                if result == "approved":
+                    db.execute(amendments.update().where(*query).values(payload=p))
+                    return dict(current=row, proposal=p)
             if spec.action == "approve":
+                if gate and gate["state"] != "approved":
+                    raise HTTPException(409, "请先单独审批预算变更，原预算仍然生效。")
                 if db.scalar(select(loops.c.id).where(loops.c.active == item)):
                     raise HTTPException(409, "请先取消原版本的云端委托")
                 if p["source"] != "charter":
+                    table = local_runs if p["source"] == "probe" else study_artifacts
                     proof = db.scalar(
-                        select(study_artifacts.c.payload).where(
-                            study_artifacts.c.id == p["evidence_id"]
+                        select(table.c.payload).where(
+                            table.c.id == p["evidence_id"],
+                            table.c.item == item,
+                            table.c.revision == spec.revision,
                         )
                     )
                     if digest(proof) != p["evidence_hash"]:
@@ -264,6 +404,7 @@ def router(engine, active_jobs):
             else:
                 row["human_override"] = True
                 state = "rejected"
+            expire_training(db, item, spec.revision)
             updated = db.execute(
                 items.update()
                 .where(items.c.id == item, items.c.revision == spec.revision)

@@ -27,6 +27,17 @@ const studyEvidence = (() => {
       (!owner || (r.project === owner.id && r.project_revision === owner.revision)));
   }
 
-  return { selected, attachment, references };
+  function verification(trace) {
+    if (trace.contract.simulated) return '模拟示例，不计入研究成果';
+    const proof = trace.label_check;
+    if (proof) return '已用外部标签表复算封存分类指标 · ' + proof.samples + ' 个样本 · ' +
+      proof.scores.map(s => (s.phase === 'verify_base' ? '基线' : '候选') +
+        '准确率 ' + (100*s.accuracy).toFixed(2) + '%，宏平均召回率 ' +
+        (100*s.macro_recall).toFixed(2) + '%').join(' / ') + ' · ' + proof.scope;
+    return trace.rounds.some(r => r.evidence?.accuracy_recomputed) ?
+      '仅按回执中的预测与标签复算准确率，未核对外部标签' : '未独立复算';
+  }
+
+  return { selected, attachment, references, verification };
 })();
 if (typeof module !== 'undefined') module.exports = studyEvidence;

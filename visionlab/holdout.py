@@ -5,18 +5,35 @@ from itertools import chain
 
 from sqlalchemy import select
 
+from .probes import Blocked, IDENTIFIERS, overlap
 from .research import local_runs, study_artifacts
+from .store import digest
 
 
 def check_history(db, item, trace_id, manifest):
     """Compare declarations before evaluating the baseline. Never infer missing IDs."""
-    # Approval consumes the holdout even if the process died before its next event.
-    jobs = {
-        job["trace_id"]: job
-        for job in db.scalars(
-            select(local_runs.c.payload).where(local_runs.c.item == item)
-        )
-    }
+
+    def require(key, evidence):
+        if not manifest or not manifest["held"].get(key):
+            raise Blocked(
+                f"本研究已登记{IDENTIFIERS[key]}，后续清单不能省略该字段。",
+                kind="missing",
+                field=key,
+                previous_evidence=evidence,
+                manifest_hash=digest(manifest),
+            )
+
+    jobs = {}
+    for job in db.scalars(
+        select(local_runs.c.payload).where(local_runs.c.item == item)
+    ):
+        # A failed setup has no trace. Dropping the offending column is not a fix.
+        finding = job.get("probe", {})
+        if finding.get("kind") == "overlap":
+            require(finding["field"], job["id"])
+        if job["trace_id"]:
+            jobs[job["trace_id"]] = job
+
     rows = db.scalars(
         select(study_artifacts.c.payload).where(
             study_artifacts.c.item == item,
@@ -32,27 +49,24 @@ def check_history(db, item, trace_id, manifest):
         previous = json.loads(lines[0])["contract"].get("manifest")
         if not previous:
             continue
+        # Approval consumes the holdout even if the process died before its next event.
         consumed = job.get("review", {}).get("state") == "approved" or any(
             json.loads(line)["phase"] == "verify_base" for line in lines
         )
-        if not manifest:
-            raise ValueError("本研究已有分区清单，后续本机运行不能省略清单。")
-        for key, label in (("ids", "样本"), ("sources", "源图"), ("batches", "批次")):
+        for key in IDENTIFIERS:
             old_held = set(previous["held"].get(key, []))
-            new_held = set(manifest["held"].get(key, []))
-            if old_held and not new_held:
-                raise ValueError(f"本研究已登记{label}，后续清单不能省略该字段。")
-            if consumed and old_held.intersection(
-                chain.from_iterable(
-                    manifest[s].get(key, []) for s in ("train", "dev", "held")
+            if not old_held:
+                continue
+            require(key, row["id"])
+            current = chain.from_iterable(
+                manifest[s][key] for s in ("train", "dev", "held")
+            )
+            if consumed and (matches := old_held.intersection(current)):
+                raise overlap(
+                    key, matches, "本次清单", "历史已用封存集", manifest, row["id"]
                 )
-            ):
-                raise ValueError(
-                    f"当前{label}与本研究已使用的封存集重叠，请重新划分数据。"
-                )
-            if new_held.intersection(
-                chain.from_iterable(previous[s].get(key, []) for s in ("train", "dev"))
-            ):
-                raise ValueError(
-                    f"封存{label}已用于本研究的训练或开发，请重新划分数据。"
+            used = chain(previous["train"][key], previous["dev"][key])
+            if matches := set(manifest["held"][key]).intersection(used):
+                raise overlap(
+                    key, matches, "本次封存集", "历史训练或开发集", manifest, row["id"]
                 )

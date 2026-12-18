@@ -133,6 +133,14 @@ def test_holdout_reuse_after_restart_and_revision(tmp_path):
         assert blocked["status"] == "failed" and label in blocked["error"], blocked
         assert blocked["history_blocked"]
         assert calls.read_text() == before
+        pending = c.get(PATH).json()["proposals"][0]
+        assert pending["state"] == "pending" and pending["source"] == "probe"
+        assert pending["finding"]["previous_trace"] == job["trace_id"]
+        assert c.post(RUN, json=run).status_code == 409
+        assert c.post(
+            PATH + "/" + pending["id"] + "/decision",
+            json=dict(action="reject", revision=2, reason="keep checks active"),
+        ).is_success
     fresh = adapter(tmp_path, held="unused", source="new", batch="new")
     assert c.post(
         RUN, json=dict(body, revision=2, request_id="fresh", adapter=fresh)
@@ -172,3 +180,81 @@ def test_deadline_expires_without_holdout_access(tmp_path, monkeypatch):
         ).status_code
         == 409
     )
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_invalid_setup_probe_survives_restart_and_never_waives_checks(tmp_path, action):
+    c = start(tmp_path, governance_mode="autonomous", data="原始数据")
+    body = dict(REQUEST, adapter=adapter(tmp_path, source="dev"))
+    assert c.post(RUN, json=body).is_success
+    failed = wait(c)
+    assert failed["status"] == "failed" and not failed["trace_id"]
+    assert not (tmp_path / "calls").exists()
+    c, _ = make_client(tmp_path)
+    state = c.get(PATH).json()
+    (draft,) = state["proposals"]
+    assert draft["evidence_id"] == failed["id"]
+    assert draft["finding"]["field"] == "sources" and draft["finding"]["count"] == 1
+    assert draft["diff"]["data"]["before"] == "原始数据"
+    assert "源图" in draft["diff"]["data"]["after"]
+    assert any(
+        e["actor"] == "worker" and e["action"] == "probe" for e in state["audit"]
+    )
+    assert c.post(RUN, json=dict(body, request_id="pending")).status_code == 409
+    current = decision(c, draft["id"], action).json()["current"]
+    revision = 2 if action == "approve" else 1
+    assert current["revision"] == revision
+    assert (
+        current["data"] == draft["diff"]["data"]["after" if revision == 2 else "before"]
+    )
+    assert c.post(
+        RUN, json=dict(body, request_id="replay", revision=revision)
+    ).is_success
+    assert wait(c, revision)["probe"]["kind"] == "overlap"
+    if action == "reject":
+        again = c.get(PATH).json()["proposals"][0]
+        assert decision(c, again["id"], "reject").is_success
+    script = tmp_path / "probe.py"
+    script.write_text(
+        script.read_text()
+        .replace("sources=['train']", "sources=[]")
+        .replace("sources=['dev']", "sources=[]")
+    )
+    assert c.post(
+        RUN, json=dict(body, request_id="missing", revision=revision)
+    ).is_success
+    assert wait(c, revision)["probe"]["kind"] == "missing"
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("issue", ["seeds", "guardrail"])
+def test_development_probe_stops_before_autonomous_verification(tmp_path, issue):
+    rules = (
+        [] if issue == "seeds" else [dict(name="recall", direction="gain", min=-0.01)]
+    )
+    c = start(tmp_path, governance_mode="autonomous", rules=rules)
+    adapter(tmp_path)
+    script = tmp_path / "probe.py"
+    script.write_text(
+        script.read_text().split("    return Measurement")[0]
+        + """
+    base = v.key == 'original'
+    a,b = (0.8,0.8) if base else (0.7,1.0)
+    recall = 0.8 if base else 0.6
+    seeds = {'0': dict(acc=a, recall=recall), '1': dict(acc=b, recall=recall)}
+    return Measurement(metrics=dict(acc=(a+b)/2, recall=recall),
+                       evidence=Evidence(seeds=seeds, ids=getattr(parts, split).ids))
+"""
+    )
+    assert c.post(RUN, json=dict(REQUEST, adapter=str(script))).is_success
+    job = wait(c)
+    assert job["probe"]["kind"] == issue and "review" not in job
+    assert (tmp_path / "calls").read_text().splitlines() == ["dev", "dev"]
+    (draft,) = c.get(PATH).json()["proposals"]
+    assert draft["trace_id"] == job["trace_id"]
+    assert draft["finding"]["candidate"] == "candidate"
+    if issue == "seeds":
+        assert draft["diff"]["rules"]["after"][0]["each"]
+    else:
+        assert "recall" in draft["diff"]["criteria"]["after"]
+    assert decision(c, draft["id"]).is_success

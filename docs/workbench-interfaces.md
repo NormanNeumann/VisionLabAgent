@@ -60,7 +60,7 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 | `GET /items/{id}/monitor/frame` | 校验 revision、source、run、name、step 后取图 |
 | `GET /items/{id}/monitor/artifact` | 按 revision 与 artifact 下载当前运行登记的开发包或调参报告 |
 | `GET /runtime` 和 `POST /runtime/instances` | 前者返回运行策略与区域，后者只读列出匹配的运行中实例。列表不验证 IAP 和依赖 |
-| `POST /items/{id}/run` | 两种模式均需 revision、mode、project、vm、zone、authorize_upload。minutes 默认 30，可选 optimize。zxing 使用云端 CPU 且不接收数据路径。screw 使用单 T4，另需 data，可选 weights。202 表示登记成功，结果以事件为准 |
+| `POST /items/{id}/run` | 两种模式均需 revision、mode、project、vm、zone、authorize_upload。minutes 默认 30，可选 optimize。zxing 使用云端 CPU 且不接收数据路径。screw 使用单 T4，另需 data，可选 weights。zxing 登记后返回 run。screw 的 202 只返回待审申请，批准前不会执行 |
 | `POST /items/{id}/messages` | stage 选 main 时由主模型决定答复或生成委派。max_calls 可为 1、3、4。跨连接需显式 share_routes。include_monitor 附带最近十条采样、最佳验证步、近期进度与开发对照，不含图像 |
 
 委派只允许已登记的专家。每个任务带具体问题和分派理由。专家独立接收上下文，主 Agent 汇总，不会执行生成的代码。角色技能、输出约束和版本在 `visionlab/team.py` 中维护。服务端每次调用前复核项目版本和路由摘要，调用开始即登记，失败也保留已返回的用量。不自动重试。主路由摘要覆盖全部阶段，专家角色可共用同一个连接。DeepSeek 官方 Flash 对话使用关闭思考的短回复设置，避免短任务耗尽输出额度。其他已配置连接需在发送前明确允许共享。
@@ -97,3 +97,16 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 | `GET /trace/{key}?revision=N` | 按项目与版本读取已验证结构的轨迹，返回逐轮指标和复验结论 |
 
 参见[执行协议、授权和证据范围](v0.4.md)。
+
+<a id="approvals-046"></a>
+## v0.4.6 审批与封存分类复算
+
+以下路径均以 `/api/research/items/{id}` 为前缀。审批传 `revision`、`action`（approve 或 reject）及非空 `reason`。预算与训练还需提交对应的 `fingerprint`。旧版本、重复决策及指纹错配返回 409。
+
+| 接口 | 约定 |
+|---|---|
+| `GET /amendments` | 探针提案的 source 为 probe，evidence_id 指向本机作业。finding 为拦截摘要，diff 为字段变更。setup 阶段失败时 trace_id 为空。 |
+| `POST /amendments/{key}/budget-decision` | 使用 budget_review.fingerprint。批准只更新待审提案，需再通过原 decision 接口签发。驳回终止整份提案。 |
+| `GET /training?revision=N` | 返回 idle 或待审 T4 申请。申请包含 id、fingerprint 和冻结的 spec，原 run 及工作台 runtime.submit 共用此流程。 |
+| `POST /training/{token}/decision` | token 为待审申请 ID。批准后返回 run，执行结果以监控和审计为准。GCP 关闭仍可驳回。 |
+| `POST /studio/trace/{key}/labels` | 提交 revision、seq 和 text（UTF-8 CSV 内容，表头 id,label）。成功返回指纹和基线、候选各自的封存复算结果。仅复核基线时只有一组。重新读取 trace 时见 label_check，模拟、未完成、缺清单、样本或标签错配均拒绝。 |

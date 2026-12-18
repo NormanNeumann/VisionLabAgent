@@ -74,3 +74,14 @@ test('library renders both reversible actions, reloads shelf and restores the or
     assert.equal($('brief-list').children[0].children[0].dataset.local,'first');
   }
 });
+
+test('verification distinguishes receipt arithmetic, external labels and simulation', () => {
+  const {verification} = require('../web/assets/evidence.js');
+  const trace = {contract:{}, rounds:[{evidence:{accuracy_recomputed:true}}]};
+  assert.match(verification(trace), /未核对外部标签/);
+  trace.label_check = {samples:12,scope:'来源未经第三方认证',
+    scores:[{phase:'verify_base',accuracy:0.75,macro_recall:0.5}]};
+  assert.match(verification(trace), /基线准确率 75.00%，宏平均召回率 50.00%.*未经第三方认证/);
+  trace.contract.simulated = true;
+  assert.doesNotMatch(verification(trace), /75.00%/);
+});

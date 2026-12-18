@@ -23,7 +23,7 @@ def main():
     path = args.adapter.resolve()
     source = path.read_bytes()
     try:
-        inspection = inspect_source(source)
+        inspection = inspect_source(source, path.parent)
     except SyntaxError as e:
         parser.error(f"Python 语法错误，行号 {e.lineno}")
     print(json.dumps(inspection, ensure_ascii=False))

@@ -12,6 +12,7 @@ import threading
 import time
 
 from .store import ROOT
+from .probes import Blocked
 
 
 def _child():
@@ -29,9 +30,22 @@ def _child():
     module = {"__name__": "__visionlab_adapter__", "__file__": str(path)}
     sys.path.append(str(path.parent))
     exec(compile(source, str(path), "exec"), module)
-    contract, baseline, candidates, splits = module["setup"](
-        spec["item"], spec["revision"]
-    )
+    from pydantic import ValidationError
+
+    try:
+        contract, baseline, candidates, splits = module["setup"](
+            spec["item"], spec["revision"]
+        )
+    except ValidationError as exc:
+        # Invalid partitions fail before a contract or trace can be published.
+        for issue in exc.errors(include_input=False):
+            error = issue.get("ctx", {}).get("error")
+            if isinstance(error, Blocked):
+                Path(spec["log"]).with_suffix(".probe").write_text(
+                    json.dumps(error.finding), encoding="utf-8"
+                )
+                break
+        raise
     if (contract.project, contract.revision) != (spec["item"], spec["revision"]):
         raise ValueError("project or revision mismatch")
     from .acceptance import compile_rules
@@ -193,6 +207,9 @@ def run(spec, publish, *, checkpoint=None):
             flush()
         if expired.is_set():
             raise TimeoutError("本机轻量实验达到时限，已停止进程组")
+        probe = log.with_suffix(".probe")
+        if proc.returncode and not last and probe.is_file() and probe.stat().st_size < 4096:
+            raise Blocked(**json.loads(probe.read_text(encoding="utf-8")))
         if proc.returncode or not last:
             raise ValueError(
                 "实验中断，请检查脚本指纹、依赖、setup/evaluate 和运行日志"

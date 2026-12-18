@@ -8,7 +8,6 @@ import re
 import sys
 import time
 from decimal import Decimal
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -54,6 +53,7 @@ amendments = table(
     Column("revision", Integer, nullable=False),
     Column("state", String(16), nullable=False),
 )
+training_requests = table("research_training_requests")
 audit = table("research_audit", Column("item", String(64), index=True))
 local_runs = table(
     "research_local_runs",
@@ -367,7 +367,7 @@ def save(engine, spec):
                 data["project_revision"] = owner["revision"]
             values = dict(payload=data, revision=data["revision"])
             if spec.revision:
-                from .governance import lock_record, check_idle, pending
+                from .governance import lock_record, check_idle, pending, expire_training
 
                 previous = lock_record(db, spec.id, spec.revision)
                 if study:
@@ -400,6 +400,7 @@ def save(engine, spec):
                         raise HTTPException(
                             409, "任务书变更请提交修订提案，批准后签发新版本。"
                         )
+                    expire_training(db, spec.id, spec.revision)
                 if previous["kind"] != data["kind"]:
                     raise HTTPException(409, "不能更改记录类型")
                 changed = db.execute(

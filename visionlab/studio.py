@@ -1,8 +1,9 @@
 """Study-scoped retrieval, cited plans, local lightweight runner, Colab handoff, and append-only telemetry."""
 
+import csv
 import hashlib
 import json
-from . import local_worker, governance, holdout
+from . import local_worker, governance, holdout, probes, label_check
 from .research import local_runs
 import sys
 import threading
@@ -50,8 +51,8 @@ class Upload(Strict):
     text: str = Field(min_length=1, max_length=4_000_000)
 
 
-class VerifyDecision(governance.Decision):
-    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+class LabelUpload(Upload):
+    seq: int = Field(ge=1)
 
 
 class LocalRunRequest(Strict):
@@ -212,7 +213,7 @@ def _colab_cell(item: str, revision: int, gpu: str) -> str:
         + "!git clone --depth 1 <你的 VisionLab 或项目仓库地址> visionlab_work || true\n"
         + "%cd visionlab_work\n"
         + "!python -m pip install -q -r requirements.txt -r validation/requirements.txt\n\n"
-        + f"!python -m scripts.run_study \\\n"
+        + "!python -m scripts.run_study \\\n"
         + "  --adapter validation/digits.py \\\n"
         + f"  --project {item} \\\n"
         + f"  --revision {revision} \\\n"
@@ -500,6 +501,8 @@ def router(engine, model_access, active_jobs=None):
             )
             data = {"context": [], "plan": [], "trace": []}
             for k, r in rows:
+                if k not in data:
+                    continue
                 if k == "trace":
                     if "origin" not in r and "原始基线配置" in r.get("text", ""):
                         parsed = pipeline.parse(r["text"])
@@ -554,7 +557,9 @@ def router(engine, model_access, active_jobs=None):
         with engine.connect() as db:
             study(db, item, spec.revision)
         try:
-            return upsert_trace(item, spec.revision, spec.text)
+            saved = upsert_trace(item, spec.revision, spec.text)
+            # Use the same override and verification metadata as a refreshed view.
+            return trace(item, saved["id"], spec.revision)
         except HTTPException:
             raise
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
@@ -568,6 +573,30 @@ def router(engine, model_access, active_jobs=None):
         except IntegrityError:
             raise HTTPException(409, "日志已被并发写入，请刷新") from None
 
+    @api.post("/trace/{key}/labels")
+    def verify_labels(item: str, key: str, spec: LabelUpload):
+        proof_id = label_check.check_id(key)
+        with engine.begin() as db:
+            governance.lock_record(db, item, spec.revision)
+            r = read(db, item, spec.revision, key)
+            if not r or "text" not in r or r["seq"] != spec.seq:
+                raise HTTPException(409, "运行不存在或已更新，请重新选择")
+            try:
+                result = label_check.recompute(r, pipeline.parse(r["text"]), spec.text)
+            except (ValueError, csv.Error) as exc:
+                raise HTTPException(422, str(exc)[:240]) from None
+            existing = read(db, item, spec.revision, proof_id)
+            if existing:
+                if existing != result:
+                    raise HTTPException(409, "已复算的证据不可覆盖")
+                return existing
+            add(db, item, spec.revision, proof_id, "label_check", result)
+            governance.record(
+                db, item, spec.revision, "labels", key, "completed",
+                fingerprint=digest(result), samples=result["samples"],
+            )
+            return result
+
     @api.get("/trace/{key}")
     def trace(item: str, key: str, revision: int):
         with engine.connect() as db:
@@ -575,7 +604,10 @@ def router(engine, model_access, active_jobs=None):
             r = read(db, item, revision, key)
             if not r or "text" not in r:
                 raise HTTPException(404, "没有对应的实验日志")
+            proof = read(db, item, revision, label_check.check_id(key))
         parsed = pipeline.parse(r["text"])
+        if label_check.matches(proof, r):
+            parsed["label_check"] = proof
         origin = "模拟示例" if parsed["contract"]["simulated"] else r.get("origin", "历史记录，来源未核实")
         if charter.get("human_override") and not parsed["contract"]["simulated"]:
             parsed["human_override"] = True
@@ -672,7 +704,7 @@ def router(engine, model_access, active_jobs=None):
         job["review"] = review
 
     @api.post("/run-local/{token}/decision")
-    def decide_verify(item: str, token: str, spec: VerifyDecision):
+    def decide_verify(item: str, token: str, spec: governance.BoundDecision):
         reason = spec.reason.strip()
         if not reason:
             raise HTTPException(422, "请填写复验审批理由")
@@ -802,11 +834,16 @@ def router(engine, model_access, active_jobs=None):
 
         def persist(finished=False):
             with engine.begin() as db:
-                db.execute(
+                if finished and "probe" in job_state:
+                    row = governance.lock_record(db, item, spec.revision)
+                    governance.propose_finding(db, item, row, job_state)
+                changed = db.execute(
                     local_runs.update()
                     .where(local_runs.c.id == run_token, local_runs.c.active == item)
                     .values(active=None if finished else item, payload=dict(job_state))
                 )
+                if not changed.rowcount:
+                    raise RuntimeError("作业已失效")
                 if finished:
                     governance.record(
                         db,
@@ -842,6 +879,7 @@ def router(engine, model_access, active_jobs=None):
             if contract.get("simulated"):
                 return
             development = pipeline.parse(trace["text"])
+            probes.check_development(development, trace["text"], candidate)
             metric = contract["metric"]
             automatic = charter.get("governance_mode") == "autonomous" and bool(manifest)
             review = dict(
@@ -895,6 +933,8 @@ def router(engine, model_access, active_jobs=None):
                 )
                 final = dict(status="completed", ended=time.time())
             except Exception as exc:
+                if isinstance(exc, probes.Blocked):
+                    job_state["probe"] = exc.finding
                 detail = str(exc)[:240]
                 if job_state["trace_id"]:
                     try:

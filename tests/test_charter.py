@@ -78,13 +78,23 @@ def test_amendment_atomicity_and_rollback(tmp_path):
     assert c.post(RUN, json=REQUEST).status_code == 409
     assert c.post(API + "/studies", json=dict(STUDY, revision=1)).status_code == 409
     assert c.get(BASE + "/history").json()["current"]["revision"] == 1
+    assert decision(c, draft["id"]).status_code == 409
+    url = PATH + "/" + draft["id"] + "/budget-decision"
+    spec = dict(revision=1, reason="approve 80k", action="approve",
+                fingerprint=draft["budget_review"]["fingerprint"])
+    assert c.post(url, json=dict(spec, fingerprint="0" * 64)).status_code == 409
+    with ThreadPoolExecutor(2) as pool:
+        votes = list(pool.map(lambda _: c.post(url, json=spec), range(2)))
+    assert sorted(r.status_code for r in votes) == [200, 409]
+    assert c.get(BASE + "/history").json()["current"]["token_budget_k"] == 20
+    assert c.post(RUN, json=REQUEST).status_code == 409
     with ThreadPoolExecutor(2) as pool:
         responses = list(pool.map(lambda _: decision(c, draft["id"]), range(2)))
     assert sorted(r.status_code for r in responses) == [200, 409]
     versions = c.get(BASE + "/history").json()["versions"]
     assert [v["token_budget_k"] for v in versions] == [80, 20]
     state = c.get(PATH).json()
-    assert "data" not in state["questions"] and len(state["audit"]) == 2
+    assert "data" not in state["questions"] and len(state["audit"]) == 3
     assert c.post(PATH, json=body).status_code == 409
     assert (
         c.post(
@@ -449,3 +459,23 @@ def test_trial_limit_does_not_imply_success():
     )
     assert trace["stop_reason"] == "trial_limit"
     assert trace["rounds"][-1]["phase"] == "verify_base"
+
+
+@pytest.mark.parametrize("changes", [dict(budget="4h"), dict(token_budget_k=None)])
+def test_reject_budget_cancels_entire_amendment_after_refresh(tmp_path, changes):
+    c = start(tmp_path)
+    draft = c.post(PATH, json=proposal(c, data="also changed", **changes)).json()
+    c, _ = make_client(tmp_path)
+    gate = c.get(PATH).json()["proposals"][0]["budget_review"]
+    assert decision(c, draft["id"]).status_code == 409
+    url = PATH + "/" + draft["id"] + "/budget-decision"
+    vote = dict(revision=1, reason="too expensive", action="reject", fingerprint=gate["fingerprint"])
+    assert c.post(url, json=dict(vote, reason=" ")).status_code == 422
+    result = c.post(url, json=vote).json()
+    assert result["proposal"]["state"] == "rejected"
+    assert result["current"]["revision"] == 1 and result["current"]["data"] == ""
+    assert result["current"]["token_budget_k"] == 20
+    assert decision(c, draft["id"]).status_code == 409
+    assert c.post(url, json=dict(vote, action="approve")).status_code == 409
+    assert any(e["action"] == "budget" and e["result"] == "rejected"
+               for e in c.get(PATH).json()["audit"])

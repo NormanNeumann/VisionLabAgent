@@ -29,6 +29,7 @@ def check(page, url):
     question = page.locator('#brief-form [name="question"]')
     question.fill("能否保持准确率？")
     page.locator('#brief-form [name="name"]').fill("复验测试")
+    page.locator('#brief-form [name="token_budget_k"]').fill("20")
     page.locator("#save-brief").click()
     current = page.locator("#overview .charter-card > .question-text")
     expect(current).to_have_text("能否保持准确率？")
@@ -94,6 +95,72 @@ def check(page, url):
         result = "已驳回复验" if decision.startswith("驳回") else "最近本地运行已完成"
         expect(page.get_by_text(result, exact=False)).to_be_visible(timeout=30000)
         print("PASS: digits", decision)
+    from hashlib import sha256
+    from sklearn.datasets import load_digits
+
+    images, targets = load_digits(return_X_y=True)
+    labels = "id,label\n" + "".join(
+        f"{sha256(x.tobytes()).hexdigest()},{y}\n"
+        for x, y in list(zip(images, targets))[len(images) // 2 :]
+    )
+    page.get_by_role("button", name="轮后分析", exact=True).click()
+    with page.expect_file_chooser() as selection:
+        page.get_by_role("button", name="选择封存标签表复算").click()
+    selection.value.set_files(
+        dict(name="labels.csv", mimeType="text/csv", buffer=labels.encode())
+    )
+    expect(
+        page.get_by_text("已用外部标签表复算封存分类指标", exact=False).last
+    ).to_be_visible()
+    page.reload()
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    expect(
+        page.get_by_text("已用外部标签表复算封存分类指标", exact=False).first
+    ).to_be_visible()
+    print("PASS: external labels, sealed accuracy and macro recall after reload")
+    page.get_by_label("我已审阅此脚本").check()
+    page.get_by_role("button", name="在 Mac 本地运行轻量实验").click()
+    expect(page.get_by_text("查看探针证据")).to_be_visible(timeout=30000)
+    page.reload()
+    expect(page.locator(".charter-card dd")).to_contain_text("已用封存数据不得复用")
+    page.get_by_label("审批理由", exact=True).fill("保留原始数据说明")
+    page.get_by_role("button", name="驳回并记录人工覆写").click()
+    expect(page.get_by_text("查看探针证据")).to_have_count(0)
+    print("PASS: reuse blocked, automatic proposal, reload and reject")
+
+    page.get_by_role("button", name="编辑研究", exact=True).click()
+    page.locator('#brief-form [name="token_budget_k"]').fill("40")
+    page.locator("#revision-reason").fill("增加对照实验")
+    page.locator("#save-brief").click()
+    page.get_by_label("预算审批理由").fill("允许 40k")
+    page.get_by_role("button", name="批准预算，继续审阅").click()
+    expect(page.get_by_text("预算已批准", exact=False)).to_be_visible()
+    expect(page.locator("#overview .title-row .pill-info")).to_have_text("v2")
+    page.reload()
+    page.get_by_label("审批理由", exact=True).fill("确认预算与任务书")
+    page.get_by_role("button", name="批准并签发新版本").click()
+    expect(page.locator("#overview .title-row .pill-info")).to_have_text("v3")
+    print("PASS: separate budget approval and issue v3")
+
+    cloud = page.get_by_role("button", name="GCP 云端计算（保留）", exact=True)
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    cloud.click()
+    page.get_by_label("GCP 云端计算：本阶段暂缓").check()
+    page.get_by_label("实验环境", exact=True).select_option("screw")
+    page.get_by_label("现有专用 VM 名称").fill("vl-test")
+    page.get_by_label("screw 目录绝对路径").fill("/tmp/test-only")
+    page.get_by_label("同意上传开发图片").check()
+    page.get_by_role("button", name="申请 T4 训练审批").click()
+    expect(page.get_by_text("T4 训练待审批", exact=False)).to_be_visible()
+    page.reload()
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    cloud.click()
+    page.get_by_label("GCP 云端计算：已解锁").uncheck()
+    expect(page.get_by_role("button", name="批准并提交本次训练")).to_be_disabled()
+    page.get_by_label("训练审批理由").fill("仅验证审批，不执行")
+    page.get_by_role("button", name="驳回训练").click()
+    expect(page.get_by_text("已驳回，未提交云端训练。")).to_be_visible()
+    print("PASS: training request, reload, disable cloud and reject")
     assert not errors, errors
 
 
@@ -102,6 +169,11 @@ def main():
         os.environ.pop("VL_CLOUD_SQL_INSTANCE", None)
         os.environ["VL_DATABASE_URL"] = f"sqlite:///{folder}/app.db"
         os.environ["VL_DB"] = str(Path(folder) / "monitor.db")
+        from unittest.mock import patch
+
+        # Never allow a browser regression to invoke cloud tools.
+        from visionlab import gce
+
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(
@@ -121,10 +193,16 @@ def main():
                     raise RuntimeError("workbench exited during startup")
                 time.sleep(0.05)
             assert server.started
-            with sync_playwright() as p:
+            with (
+                patch.object(gce, "command", side_effect=AssertionError) as command,
+                patch.object(gce, "gcloud", side_effect=AssertionError) as cloud,
+                sync_playwright() as p,
+            ):
                 browser = p.chromium.launch()
                 try:
                     check(browser.new_page(), f"http://127.0.0.1:{port}/")
+                    command.assert_not_called()
+                    cloud.assert_not_called()
                 finally:
                     browser.close()
         finally:

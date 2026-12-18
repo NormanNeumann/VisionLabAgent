@@ -453,6 +453,20 @@ def context(db, item, question):
                             for r in parsed["rounds"][-8:]
                         ],
                     }
+                    from .label_check import matches
+
+                    proof = next(
+                        (p for k, p in rows if k == "label_check" and matches(p, raw_trace)), None
+                    )
+                    if proof:
+                        data["最近实验运行与轮后摘要"]["封存分类复算"] = {
+                            "范围": proof["scope"],
+                            "样本数": proof["samples"],
+                            "结果": [
+                                {k: score[k] for k in ("phase", "accuracy", "macro_recall")}
+                                for score in proof["scores"]
+                            ],
+                        }
                     if parsed["contract"].get("simulated"):
                         data["最近实验运行与轮后摘要"] = {"来源": "模拟示例，不构成任何研究证据"}
                 except ValueError:

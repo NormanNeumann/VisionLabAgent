@@ -584,13 +584,19 @@ const research = (() => {
         resDetails.append(dl, el('p', '此处路径仅用于文字登记。实际资料检索请使用下方「资料与计划」。', 'muted'));
         charter.append(resDetails);
       }
-      charter.append(charterReview(item));
+      let approval = charterReview(item);
+      charter.append(approval);
       canvas.append(charter);
 
       let copilotRef = null;
       const studioNode = fieldwork(item, record.messages, experiments(item.id), {
         renderEntries: (target, listItems, emptyMsg) => entries(target, listItems, emptyMsg),
         onRetryDialogueCall: c => copilotRef?.retryFromLedger(c),
+        onProbe: () => {
+          const next = charterReview(item);
+          approval.replaceWith(next);
+          approval = next;
+        },
       });
       canvas.append(studioNode);
 
@@ -727,7 +733,7 @@ const research = (() => {
       secTrace.append(
         el('h3', trace.origin + ' · ' + trace.run.slice(0, 12)),
         el('p', (matchedTrace ? '已关联所选计划' : '独立运行，不能归因于所选计划') +
-          ' · 尚未独立复算', 'v4-warn'),
+          ' · ' + studyEvidence.verification(trace), 'v4-warn'),
         el('p', trace.status + ' · ' + (trace.outcome?.summary || trace.error || '尚未完成复验'), 'verdict'),
       );
       if (trace.outcome?.reproduction) secTrace.append(el('p', trace.outcome.reproduction, 'muted'));

@@ -7,11 +7,12 @@ from typing import Literal
 import uuid
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import Field
+from sqlalchemy import select
 from . import gce, tracker, governance
 from .store import digest
 from .monitor import current, links
 from .policy import Strict
-from .research import get_execution_policy, require_gcp_enabled
+from .research import get_execution_policy, require_gcp_enabled, training_requests
 
 
 class Job(Strict):
@@ -33,12 +34,14 @@ def router(engine, operations=None, active_jobs=None):
     lock = threading.Lock()
     running = set()
 
-    def execute(args, token, item, revision):
+    def execute(args, token, item, revision, request):
+        status = "failed"
         try:
             require_gcp_enabled(engine)
             with engine.connect() as db:
                 governance.require_execution(db, item, revision)
             gce.command(args)
+            status = "completed"
         except Exception:
             # The runner records a sanitized failure in the project monitor.
             pass
@@ -46,6 +49,19 @@ def router(engine, operations=None, active_jobs=None):
             with lock:
                 running.discard(token)
                 active_jobs.discard((item, args.run_id))
+            if request:
+                with engine.begin() as db:
+                    governance.record(
+                        db,
+                        item,
+                        revision,
+                        "training",
+                        request["id"],
+                        status,
+                        actor="worker",
+                        run=args.run_id,
+                        fingerprint=request["fingerprint"],
+                    )
 
     @api.get("/runtime")
     def info():
@@ -64,9 +80,7 @@ def router(engine, operations=None, active_jobs=None):
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from None
 
-    @api.post("/items/{item}/run", status_code=202)
-    def submit(item: str, spec: Job, background: BackgroundTasks):
-        require_gcp_enabled(engine)
+    def validate(spec):
         training = spec.mode == "screw"
         if not spec.authorize_upload or spec.project != gce.PROJECT:
             raise HTTPException(403, "需确认目标项目、上传范围和作业时限")
@@ -81,18 +95,125 @@ def router(engine, operations=None, active_jobs=None):
             or (spec.weights and not Path(spec.weights).is_absolute())
         ):
             raise HTTPException(422, "请检查实例、可用区及数据和权重的绝对路径")
-        target = (spec.zone, spec.vm)
+
+    def pending(db, key):
+        return db.scalar(
+            select(training_requests.c.payload).where(training_requests.c.id == key)
+        )
+
+    @api.get("/items/{item}/training")
+    def training_state(item: str, revision: int):
+        with engine.connect() as db:
+            current(db, item, revision)
+            return pending(db, digest([item, revision])) or dict(state="idle")
+
+    @api.post("/items/{item}/run", status_code=202)
+    def submit(item: str, spec: Job, background: BackgroundTasks):
+        require_gcp_enabled(engine)
+        validate(spec)
+        if spec.mode != "screw":
+            return dispatch(item, spec.revision, background, spec=spec)
+        with engine.begin() as db:
+            row = governance.lock_record(db, item, spec.revision)
+            governance.require_execution(db, item, spec.revision)
+            key = digest([item, spec.revision])
+            payload = spec.model_dump()
+            if previous := pending(db, key):
+                if previous["spec"] != payload:
+                    raise HTTPException(409, "请先处理已有的训练申请")
+                return previous
+            token = uuid.uuid4().hex
+            request = dict(
+                id=token,
+                state="pending",
+                spec=payload,
+                fingerprint=digest([row, token, payload]),
+            )
+            db.execute(training_requests.insert().values(id=key, payload=request))
+            governance.record(
+                db,
+                item,
+                spec.revision,
+                "training",
+                token,
+                "pending",
+                fingerprint=request["fingerprint"],
+                spec=payload,
+            )
+            return request
+
+    @api.post("/items/{item}/training/{token}/decision")
+    def decide(
+        item: str,
+        token: str,
+        vote: governance.BoundDecision,
+        background: BackgroundTasks,
+    ):
+        if not vote.reason.strip():
+            raise HTTPException(422, "请填写训练审批理由")
+        if vote.action == "approve":
+            require_gcp_enabled(engine)
+        return dispatch(item, vote.revision, background, token=token, vote=vote)
+
+    def dispatch(item, revision, background, *, spec=None, token=None, vote=None):
+        key = digest([item, revision])
         run = "GCE-" + uuid.uuid4().hex
+        request = None
         with lock:
-            if target in running:
-                raise HTTPException(409, "该云主机已有作业，请等待结束")
             with engine.begin() as db:
-                governance.lock_record(db, item, spec.revision)
-                governance.require_execution(db, item, spec.revision)
-                current(db, item, spec.revision)
-                key = digest([item, spec.revision])
+                row = governance.lock_record(db, item, revision)
+                if vote:
+                    request = pending(db, key)
+                    if (
+                        not request
+                        or request["id"] != token
+                        or request["fingerprint"] != vote.fingerprint
+                    ):
+                        raise HTTPException(409, "训练申请已处理或指纹不匹配")
+                    # Consume in the same transaction as the decision and run binding.
+                    db.execute(
+                        training_requests.delete().where(training_requests.c.id == key)
+                    )
+                    if vote.action == "reject":
+                        governance.record(
+                            db,
+                            item,
+                            revision,
+                            "training",
+                            token,
+                            "rejected",
+                            fingerprint=vote.fingerprint,
+                            reason=vote.reason,
+                        )
+                        return dict(state="rejected")
+                    if digest([row, token, request["spec"]]) != vote.fingerprint:
+                        raise HTTPException(
+                            409, "任务书或训练参数已变化，请驳回并重新申请"
+                        )
+                    spec = Job.model_validate(request["spec"])
+                    validate(spec)
+                    governance.record(
+                        db,
+                        item,
+                        revision,
+                        "training",
+                        token,
+                        "approved",
+                        run=run,
+                        fingerprint=vote.fingerprint,
+                        reason=vote.reason,
+                    )
+                governance.require_execution(db, item, revision)
+                training = spec.mode == "screw"
+                if training and not request:
+                    raise HTTPException(403, "请先审批训练申请")
+                target = (spec.zone, spec.vm)
+                if target in running:
+                    raise HTTPException(409, "该云主机已有作业，请等待结束")
                 tracker.event(
-                    run, "已登记运行", detail=spec.zone + (" · T4" if training else " · 云端 CPU")
+                    run,
+                    "已登记运行",
+                    detail=spec.zone + (" · T4" if training else " · 云端 CPU"),
                 )
                 db.execute(links.delete().where(links.c.id == key))
                 db.execute(
@@ -115,7 +236,7 @@ def router(engine, operations=None, active_jobs=None):
             ),
             optimize=spec.optimize,
         )
-        background.add_task(execute, args, target, item, spec.revision)
+        background.add_task(execute, args, target, item, revision, request)
         return dict(run=run)
 
     if operations is not None:

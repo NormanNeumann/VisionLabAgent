@@ -423,6 +423,9 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       } else {
         macPane.append(adapterSel, customPath, linkBox, macAuthBox, row(runBtn, runStatus));
       }
+      if (state.localJob?.probe) {
+        macPane.append(el('p', '本机探针已拦截。请在上方「任务书审查」核对提案或操作记录，修正后重新授权。', 'v4-warn'));
+      }
       macPane.append(el('small', `CLI 命令（需显式加开关）：python -m scripts.run_study --adapter validation/digits.py --project ${item.id} --revision ${revision} --out results --allow-local-mac`));
     }
 
@@ -502,6 +505,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
 
     if (!pol.gcp_enabled) {
       gcpPane.append(
+        industrialRunner(item, false),
         el('p', 'GCP Compute Engine（T4 / 云端 CPU / v0.3 自主读码闭环）入口已完整保留。当前阶段策略为暂缓云端开发，已默认锁定以防产生意外账单；成熟版阶段打开上方开关即可立即恢复使用。', 'v4-warn')
       );
     } else {
@@ -529,6 +533,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         localPollTimer = setTimeout(pollLocalJob, 1200);
       } else {
         renderExecutionRunners();
+        if (st.probe) helpers.onProbe?.();
         await refresh(state.context?.id, st.trace_id || undefined);
       }
     } catch (e) { fail(e); if (root.isConnected) localPollTimer = setTimeout(pollLocalJob, 3000); }
@@ -565,8 +570,8 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       return;
     }
     save.disabled = false;
-    const label = () => el('p', t.contract.simulated ? '模拟示例 · 不计入研究成果' : t.origin +
-      (item.human_override || t.contract.human_override ? ' · 人工覆写，不能认定通过独立复验' : ' · 未独立复算'), 'v4-warn');
+    const label = () => el('p', t.origin + ' · ' + studyEvidence.verification(t) +
+      (item.human_override || t.contract.human_override ? ' · 人工覆写，不能认定通过独立复验' : ''), 'v4-warn');
     charts.replaceChildren(label(), telemetry.live(t, layout.value));
     const keys = telemetry.fields(t.rounds), key = metric.value;
     metric.replaceChildren(...keys.map(k => new Option(k, k)));
@@ -582,8 +587,26 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
               g.upper == null ? '' : '≤ '+g.upper].filter(Boolean).join(' 且 '), 'v4-warn'));
         }
       }
-      if (t.rounds.some(r => r.evidence?.accuracy_recomputed)) {
-        after.append(el('p','已按逐样本预测与标签复算对应轮次的准确率。样本来源仍需核实。','muted'));
+      if (t.outcome && t.contract.manifest && !t.label_check &&
+          t.rounds.filter(r => r.phase.startsWith('verify')).every(r => r.evidence?.accuracy_recomputed)) {
+        const file = el('input', '');
+        file.type = 'file'; file.accept = '.csv'; file.hidden = true;
+        const choose = button('选择封存标签表复算', () => file.click());
+        file.onchange = async () => {
+          const selected = file.files[0];
+          if (!selected || state.trace !== t) return;
+          choose.disabled = true;
+          try {
+            if (selected.size > 4000000) throw Error('标签表超过 4 MB');
+            const text = new TextDecoder('utf-8', {fatal:true}).decode(await selected.arrayBuffer());
+            if (state.trace !== t) return;
+            const proof = await researchAPI(api + '/trace/' + t.id + '/labels', {revision, seq:t.seq, text});
+            if (state.trace === t) { t.label_check = proof; error.textContent = ''; draw(); }
+          } catch (e) { fail(e); }
+          finally { choose.disabled = false; file.value = ''; }
+        };
+        after.append(row(file, choose), el('small',
+          '请选择另行保管的 UTF-8 CSV，表头为 id,label。每个封存 ID 对应一个整数标签。仅向工作台发送，保存复算摘要与指纹。'));
       }
     }
     notifyStudioChanged();

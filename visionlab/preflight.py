@@ -1,9 +1,11 @@
 """Static hints and an explicit development-only probe for reviewed adapters."""
 
 import ast
+from importlib.machinery import PathFinder
 import re
+import sys
 from . import pipeline
-from .acceptance import Measurement
+from .acceptance import Measurement, validate_result
 
 
 def draft(study, context):
@@ -58,11 +60,14 @@ def evaluate(variant, split, emit):
 '''
 
 
-def inspect_source(source):
+def inspect_source(source, directory=None):
     tree = ast.parse(source)
     functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
     issues = []
-    for name, n in (("setup", 2), ("evaluate", 3)):
+    signatures = {"setup": 2, "evaluate": 3}
+    if "smoke_test" in functions:
+        signatures["smoke_test"] = 3
+    for name, n in signatures.items():
         fn = functions.get(name)
         if (
             not fn
@@ -88,10 +93,22 @@ def inspect_source(source):
     imports.update(
         f.module.split(".")[0]
         for f in ast.walk(tree)
-        if isinstance(f, ast.ImportFrom) and f.module
+        if isinstance(f, ast.ImportFrom) and f.module and not f.level
+    )
+    # Search only top-level module specs. Importing a package to inspect a
+    # submodule would run its __init__.py before the user reviews the code.
+    paths = [*sys.path, *([str(directory)] if directory is not None else [])]
+    unresolved = sorted(
+        name
+        for name in imports
+        if name not in sys.builtin_module_names
+        and PathFinder.find_spec(name, paths) is None
     )
     return dict(
-        issues=issues, imports=sorted(imports), supports_smoke="smoke_test" in functions
+        issues=issues,
+        imports=sorted(imports),
+        unresolved=unresolved,
+        supports_smoke="smoke_test" in functions,
     )
 
 
@@ -104,6 +121,7 @@ def smoke(module, c, baseline, candidates, splits):
         raise ValueError("候选结构不符合协议")
     if len({x.key for x in [baseline, *candidates]}) != len(candidates) + 1:
         raise ValueError("重复配置")
+    reference = None
     for variant in (baseline, candidates[0]):
         result = module["smoke_test"](variant.model_copy(deep=True), splits[0], 16)
         result = (
@@ -118,14 +136,28 @@ def smoke(module, c, baseline, candidates, splits):
             or (c.manifest and not set(ids).issubset(c.manifest.dev.ids))
         ):
             raise ValueError("试跑须返回开发样本 ID，最多 16 个")
-        if variant is baseline:
-            expected = ids
-        elif ids != expected:
-            raise ValueError("试跑对照样本不一致")
         pipeline.value(result.metrics, c)
+        event = pipeline.Event(
+            run="0" * 32,
+            seq=1 if reference is None else 2,
+            at=0.0,
+            kind="result",
+            phase="baseline" if reference is None else "trial",
+            metrics=result.metrics,
+            evidence=result.evidence,
+        )
+        # Membership in dev was checked above. Full-run validation otherwise
+        # expects the whole partition, so omit just that size constraint here.
+        validate_result(c.model_copy(update={"manifest": None}), event, reference)
+        if reference is None:
+            reference = event
+        else:
+            pipeline.compare(
+                reference.metrics, event.metrics, c, reference.evidence, event.evidence
+            )
     return dict(
         status="smoke_only",
-        samples=len(expected),
+        samples=len(reference.evidence.ids),
         adapter=c.adapter_sha256,
         environment=c.environment_sha256,
         metric=c.metric,

@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from .policy import Strict
+from .probes import IDENTIFIERS, overlap
 from .store import digest
 
 Label = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")]
@@ -86,15 +87,15 @@ class Manifest(Strict):
 
     @model_validator(mode="after")
     def disjoint(self):
-        for field, title in (("ids", "样本"), ("sources", "源图"), ("batches", "批次")):
+        for field, title in IDENTIFIERS.items():
             parts = [getattr(s, field) for s in (self.train, self.dev, self.held)]
             if any(parts) and not all(parts):
                 raise ValueError(title + "信息不完整")
-            seen = set()
-            for values in parts:
-                if seen.intersection(values):
-                    raise ValueError(title + "跨分区泄漏")
-                seen.update(values)
+            labels = ("训练集", "开发集", "封存集")
+            for i, values in enumerate(parts):
+                for j in range(i):
+                    if matches := set(parts[j]).intersection(values):
+                        raise overlap(field, matches, labels[j], labels[i], self.model_dump())
         return self
 
 
@@ -165,6 +166,8 @@ def validate_result(c, event, reference):
         weights_sha256=ev.weights_sha256,
         seeds=list(ev.seeds),
         sample_hash=digest(ev.ids) if ev.ids else "",
+        labels_sha256=digest(dict(zip(ev.ids, ev.labels))) if ev.labels else "",
+        predictions_sha256=digest(list(zip(ev.ids, ev.predictions))) if ev.predictions else "",
     )
 
 

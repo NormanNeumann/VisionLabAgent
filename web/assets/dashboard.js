@@ -265,8 +265,50 @@ function projectDashboard(item, history, opts = {}) {
 }
 
 // Preserved GCP Industrial Runner (paused by default via executionPolicy.gcp_enabled)
-function industrialRunner(item) {
+function industrialRunner(item, enabled = true) {
   const box = el('div', '', 'gcp-runner'), form = el('form', ''), mode = el('select', ''), cloud = el('div', '');
+  const base = '/items/' + encodeURIComponent(item.id);
+  const review = el('section', '', 'v4-step');
+  const notice = el('p', '', 'muted');
+  box.append(review, notice);
+  function renderRequest(request) {
+    review.replaceChildren();
+    review.hidden = request.state !== 'pending';
+    form.hidden = !review.hidden || !enabled;
+    if (review.hidden) return;
+    const s = request.spec;
+    const reason = el('input', '');
+    reason.placeholder = '请填写训练审批理由';
+    reason.setAttribute('aria-label', '训练审批理由');
+    reason.maxLength = 500;
+    const approve = button('批准并提交本次训练', () => decide('approve'), 'primary');
+    const reject = button('驳回训练', () => decide('reject'), 'negative');
+    approve.disabled = !enabled;
+    async function decide(action) {
+      if (!reason.value.trim()) { reason.focus(); return; }
+      approve.disabled = reject.disabled = true;
+      try {
+        const result = await researchAPI(base + '/training/' + request.id + '/decision', {
+          revision:item.revision, fingerprint:request.fingerprint, action, reason:reason.value.trim(),
+        });
+        renderRequest(result);
+        notice.textContent = result.run ? '已登记 · ' + result.run + '，请在活动与账本中核对远端状态。' : '已驳回，未提交云端训练。';
+      } catch (e) {
+        notice.textContent = e.message;
+        approve.disabled = !enabled;
+        reject.disabled = false;
+      }
+    }
+    review.append(el('h3', 'T4 训练待审批 · 尚未上传'),
+      el('p', [s.project, s.zone, s.vm, s.minutes + ' 分钟', s.optimize ? '含调参与复算' : '不调参'].join(' · ')),
+      el('p', '开发数据目录 ' + s.data + ' · 权重目录 ' + (s.weights || '默认缓存')),
+      el('p', '批准会上传图片、掩码、权重和脚本并启动训练。请复核目录内容，作业结束后实例仍可能计费。', 'v4-warn'),
+      el('small', '申请指纹 ' + request.fingerprint.slice(0,12)), reason, approve, reject);
+  }
+  review.hidden = form.hidden = true;
+  researchAPI(base + '/training?revision=' + item.revision).then(renderRequest)
+    .catch(e => { notice.textContent = e.message; });
+  if (!enabled) return box;
   mode.append(new Option('ZXing · 云端 CPU', 'zxing'), new Option('PaDiM → PatchCore · 云端 T4', 'screw'));
   mode.setAttribute('aria-label', '实验环境');
   const input = (name, type = 'text') => {
@@ -304,6 +346,7 @@ function industrialRunner(item) {
   form.oninput = e => { if (e.target !== permission) permission.checked = false; };
   mode.onchange = () => {
     const training = mode.value === 'screw';
+    start.textContent = training ? '申请 T4 训练审批' : '提交到 GCP';
     data.parentElement.hidden = weights.parentElement.hidden = !training;
     data.required = training;
     permission.checked = false; choices.replaceChildren(); msg.textContent = '';
@@ -334,7 +377,9 @@ function industrialRunner(item) {
     };
     if (mode.value === 'screw') Object.assign(payload, { data: data.value.trim(), weights: weights.value.trim() });
     try {
-      const result = await researchAPI('/items/' + item.id + '/run', payload);
+      notice.textContent = '';
+      const result = await researchAPI(base + '/run', payload);
+      if (result.state === 'pending') { renderRequest(result); return; }
       msg.textContent = '已登记 · ' + result.run + '，请在「活动、账本与旧监控」中确认云端执行状态。';
     } catch (e) { msg.textContent = e.message; }
     finally { permission.checked = false; start.disabled = false; }
