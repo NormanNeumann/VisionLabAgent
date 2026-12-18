@@ -25,7 +25,7 @@ def check(page, url):
     question.fill("能否保持准确率？")
     page.locator('#brief-form [name="name"]').fill("复验测试")
     page.locator("#save-brief").click()
-    current = page.locator("#overview .question-text")
+    current = page.locator("#overview .charter-card > .question-text")
     expect(current).to_have_text("能否保持准确率？")
     address = page.url
 
@@ -46,7 +46,7 @@ def check(page, url):
         expect(reason).to_have_count(0)
         expect(current).to_have_text("提高准确率？")
         expect(page.locator("#overview .title-row .pill-info")).to_have_text("v2")
-    override = page.get_by_text("该版本含人工覆写", exact=False)
+    override = page.locator(".charter-card").get_by_text("该版本含人工覆写", exact=False)
     expect(override).to_be_visible()
     print("PASS: submit, reload, approve v2, reject and retain v2")
 
