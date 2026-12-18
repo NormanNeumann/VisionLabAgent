@@ -50,9 +50,18 @@ Path({str(marker)!r}).touch()
 time.sleep(45)
 """
     )
+    signals = []
+    killpg = os.killpg
+
+    def counted_killpg(group, signal):
+        signals.append(group)
+        return killpg(group, signal)
+
+    monkeypatch.setattr(os, "killpg", counted_killpg)
     with pytest.raises(TimeoutError):
         run_worker(path, 2)
     assert marker.exists()
+    assert len(signals) == 1
 
 
 BASE = API + "/items/cvstudy"

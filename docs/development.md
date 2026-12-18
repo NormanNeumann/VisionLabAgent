@@ -2,9 +2,31 @@
 
 始记于 2026-12-09　｜　[早期设计 v0.2](design-v0.2.md) · [HTML 阅读版](design-v0.2.html) · [启动与复现](runbook.md)
 
-[最新进展 · v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
+[最新进展 · v0.4.5](#p045)　｜　[v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
 
 本页按日期记录各阶段的设计思路、采用的方法、实际更新和验证结果。后续开发沿用这一记录方式。[产品立项](https://normanneumann.github.io/projects/visionlab/)介绍背景和功能展望，当前实施与验收依据见[产品设计流大纲](product-plan.md)。
+
+<a id="p045"></a>
+## v0.4.5 · 本机封存复验与项目恢复（2026-12-18）
+
+### 运行行为
+
+- 项目库归档或移入回收站时清理失效的详情，保留项目库路由。修复前，操作刚打开过的研究会跳回首页，导致刷新后无法就地恢复。
+- 受信任的本机子进程先报告清单，父进程在首次评测前按研究核对历史本机记录。开发阶段结束后停在复验入口，审批期间不中止原计时。复验不再调用选型逻辑。批准记录先入库，再允许子进程进入复验。进程意外终止也不退还已批准的封存集。
+- 半自动模式在界面展示开发指标、冻结候选、样本数和截止时间。无合格候选只复核基线。预授权模式在存在清单时自动放行。辅助模式继续禁止启动。未提供过清单的旧适配器需人工判断风险，已登记的标识字段不能在后续运行省略。
+- 审批接口为 `POST /api/research/items/{item}/studio/run-local/{token}/decision`。从 `run-local/status?revision=N` 读取 `review.state=pending` 和 `review.fingerprint`，提交 `revision`、`fingerprint`、`action`（approve 或 reject）及非空 `reason`。等待期间作业仍为 running。旧调用方需要处理待审状态，否则将达到原时限。服务重启后沿用中断核对流程，不自动重跑。
+
+### 验证与边界
+
+在独立 Python 3.13 虚拟环境安装 requirements.txt，并使用临时数据库复测。Python 212 项通过，4 项需独立 MySQL 服务。Node 26 项通过，18 个前端脚本语法通过，5 项基准测试和 digits 的 16 样本自检通过。
+
+新增 `tests/test_holdout.py` 记录适配器实际收到的分区，覆盖驳回、审批超时、错误指纹、重复并发审批、换版与服务重启、三类标识重叠及合法新划分。新增 `scripts/browser_check.py` 与 Chromium CI 步骤，使用独立 SQLite、回环随机端口及真实工作台。手动复跑可在测试环境安装 `playwright==1.66.0`，执行 `python -m playwright install chromium --only-shell` 后运行 `python -m scripts.browser_check`。
+
+[Linux CI 验收](https://github.com/NormanNeumann/VisionLabAgent/actions/runs/50228780185) 通过 216 项 Python 测试（含 4 项 MySQL）、26 项前端测试与 5 项基准。Chromium 验证了提交修订与刷新、批准 v2 与驳回保留 v2、归档恢复、回收站恢复、digits 驳回停止和批准复验。两次恢复均核对了原项目地址、版本和人工覆写标记。本机 Chromium 的进程注册被 macOS 拒绝，浏览器验收在 Linux 上完成。
+
+原仓库环境复跑发现墙钟定时器和退出清理可能重复终止进程组，造成权限异常覆盖原超时信息。清理前等待定时器回调结束，并记录进程组已处理状态。`tests/test_p0.py` 检查超时只发出一次终止信号。该用例连续通过 3 次，原环境随后通过 212 项 Python 测试，跳过 4 项专用 MySQL 测试。
+
+**适用范围**　查重针对当前研究的本机运行，依赖适配器如实申报分区和稳定 ID。脚本的 setup 及其他代码仍有当前账号文件权限。CLI、导入日志、云端和其他研究没有共享这项保护。未使用付费模型或 GCP。详见[验收表](roadmap.md#p045)。
 
 <a id="p044"></a>
 ## v0.4.4 · P0 修复与原仓库验证（2026-12-17）

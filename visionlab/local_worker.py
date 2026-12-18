@@ -126,11 +126,17 @@ def run(spec, publish, *, checkpoint=None):
         last = 0
         expired = threading.Event()
 
+        stopped = False
+
         def stop_group():
+            nonlocal stopped
+            if stopped:
+                return
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            stopped = True
 
         def timeout():
             if proc.poll() is None:
@@ -179,6 +185,8 @@ def run(spec, publish, *, checkpoint=None):
                         flush()
         finally:
             alarm.cancel()
+            # A deadline callback already in flight may have killed the group.
+            alarm.join()
             stop_group()
             proc.wait()
             proc.stdin.close()
