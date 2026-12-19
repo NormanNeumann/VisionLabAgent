@@ -18,6 +18,7 @@ from .research import (
     find,
     items,
     local_runs,
+    cloud_runs,
     loops,
     revisions,
     study_artifacts,
@@ -85,6 +86,8 @@ def pending(db, item, revision):
 
 
 def check_idle(db, item):
+    if db.scalar(select(cloud_runs.c.id).where(cloud_runs.c.active == item)):
+        raise HTTPException(409, "请先核对或等待云作业结束。")
     if db.scalar(select(local_runs.c.id).where(local_runs.c.active == item)):
         raise HTTPException(409, "已有本地实验，结束后再修订任务书。")
 
@@ -251,7 +254,7 @@ def propose_finding(db, item, row, job):
     create_proposal(db, item, row, spec, "probe", job, actor="worker")
 
 
-def router(engine, active_jobs):
+def router(engine):
     api = APIRouter(prefix="/items/{item}/amendments")
 
     def editable(db, item, revision):
@@ -259,8 +262,6 @@ def router(engine, active_jobs):
         if row["kind"] != "study":
             raise HTTPException(422, "仅研究任务书可修订")
         check_idle(db, item)
-        if any(k[0] == item for k in active_jobs.copy()):
-            raise HTTPException(409, "等待当前作业结束后再修订")
         return row
 
     @api.get("")

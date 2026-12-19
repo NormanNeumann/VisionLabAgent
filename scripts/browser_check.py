@@ -161,6 +161,70 @@ def check(page, url):
     page.get_by_role("button", name="驳回训练").click()
     expect(page.get_by_text("已驳回，未提交云端训练。")).to_be_visible()
     print("PASS: training request, reload, disable cloud and reject")
+    # Simulate a v2 worker killed after reserving a call, seen from v3.
+    from sqlalchemy import select
+    from visionlab.research import items, ledger, cloud_runs
+    from visionlab.store import connect
+
+    engine = connect()
+    try:
+        with engine.begin() as db:
+            item = db.scalar(select(items.c.id))
+            run = "GCE-" + "a" * 32
+            db.execute(
+                cloud_runs.insert().values(
+                    id=run,
+                    active=item,
+                    item=item,
+                    target="mock",
+                    payload=dict(
+                        run=run,
+                        job="vl" + "b" * 32,
+                        revision=3,
+                        vm="vl-test",
+                        zone="test",
+                        mode="zxing",
+                        state="running",
+                        fingerprint="c" * 64,
+                    ),
+                )
+            )
+            db.execute(
+                ledger.insert().values(
+                    id="d" * 64,
+                    item=item,
+                    revision=2,
+                    payload=dict(
+                        started=1,
+                        tracked=True,
+                        model="mock",
+                        role="main",
+                        status="调用中",
+                        reserved_tokens=2000,
+                    ),
+                )
+            )
+    finally:
+        engine.dispose()
+    page.reload()
+    page.get_by_role("button", name="活动与账本", exact=True).click()
+    expect(page.get_by_text("模型计费待核对 · v2")).to_be_visible()
+    page.get_by_label("账单总 Token 数").fill("321")
+    page.get_by_label("核对依据（请勿填写密钥）").fill("模拟供应商账单")
+    page.get_by_label("已确认调用结束并核对供应商账单").check()
+    page.get_by_role("button", name="确认用量并记账").click()
+    expect(page.get_by_text("模型计费待核对 · v2")).to_have_count(0)
+    page.get_by_role("button", name="用量与预算", exact=True).click()
+    expect(page.get_by_text("跨版本常规用量 321 · 预留 0", exact=False)).to_be_visible()
+    print("PASS: reconcile prior revision and replace reservation with usage")
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    cloud.click()
+    expect(page.get_by_text("云作业待核对", exact=True)).to_be_visible()
+    page.get_by_label("远端核对依据").fill("模拟远端已结束")
+    page.get_by_label("已在云端确认原作业停止").check()
+    page.get_by_role("button", name="核对并解除占用").click()
+    expect(page.get_by_text("已核对，未再提交。", exact=False)).to_be_visible()
+    print("PASS: reconcile lost cloud worker with GCP disabled")
     assert not errors, errors
 
 

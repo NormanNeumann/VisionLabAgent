@@ -2,21 +2,30 @@
 
 from argparse import Namespace
 from pathlib import Path
-import threading
+import time
 from typing import Literal
 import uuid
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from .leases import Lease
 from . import gce, tracker, governance
 from .store import digest
 from .monitor import current, links
 from .policy import Strict
-from .research import get_execution_policy, require_gcp_enabled, training_requests
+from .research import (
+    get_execution_policy,
+    require_gcp_enabled,
+    training_requests,
+    cloud_runs,
+    audit,
+)
 
 
 class Job(Strict):
     revision: int = Field(ge=1)
+    request_id: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     mode: Literal["zxing", "screw"]
     vm: str = ""
     zone: str = gce.ZONES[0]
@@ -28,40 +37,73 @@ class Job(Strict):
     optimize: bool = False
 
 
-def router(engine, operations=None, active_jobs=None):
-    active_jobs = set() if active_jobs is None else active_jobs
-    api = APIRouter()
-    lock = threading.Lock()
-    running = set()
+class CloudReview(Strict):
+    revision: int = Field(ge=1)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed_stopped: bool
+    reason: str = Field(min_length=1, max_length=500)
 
-    def execute(args, token, item, revision, request):
-        status = "failed"
-        try:
+
+def router(engine, operations=None):
+    api = APIRouter()
+
+    def active(db, item):
+        return db.scalar(
+            select(cloud_runs.c.payload).where(cloud_runs.c.active == item)
+        )
+
+    def close(db, record, state):
+        record.update(state=state, ended=time.time())
+        db.execute(
+            cloud_runs.update()
+            .where(cloud_runs.c.id == record["run"])
+            .values(payload=record, active=None, target=None)
+        )
+
+    def execute(args, lease, item, record):
+        revision = record["revision"]
+
+        def before_send():
             require_gcp_enabled(engine)
             with engine.connect() as db:
                 governance.require_execution(db, item, revision)
-            gce.command(args)
-            status = "completed"
+                lease.guard(db)
+
+        state = "failed"
+        try:
+            with lease.heartbeat(engine):
+                before_send()
+                args.before_send = before_send
+                state = "uncertain"
+                gce.command(args)
+                state = "completed"
         except Exception:
-            # The runner records a sanitized failure in the project monitor.
+            # A transport failure does not prove that the remote action stopped.
             pass
-        finally:
-            with lock:
-                running.discard(token)
-                active_jobs.discard((item, args.run_id))
-            if request:
-                with engine.begin() as db:
-                    governance.record(
-                        db,
-                        item,
-                        revision,
-                        "training",
-                        request["id"],
-                        status,
-                        actor="worker",
-                        run=args.run_id,
-                        fingerprint=request["fingerprint"],
-                    )
+        with engine.begin() as db:
+            governance.lock_record(db, item, revision)
+            if not lease.release(db):
+                return
+            if state == "uncertain":
+                db.execute(
+                    cloud_runs.update()
+                    .where(cloud_runs.c.id == record["run"])
+                    .values(payload=dict(record, state=state))
+                )
+            else:
+                close(db, record, state)
+            governance.record(
+                db,
+                item,
+                revision,
+                "training" if record["approval"] else "cloud",
+                record["approval"] or record["run"],
+                state,
+                actor="worker",
+                run=record["run"],
+                job=record["job"],
+                fingerprint=record["fingerprint"],
+            )
 
     @api.get("/runtime")
     def info():
@@ -105,7 +147,40 @@ def router(engine, operations=None, active_jobs=None):
     def training_state(item: str, revision: int):
         with engine.connect() as db:
             current(db, item, revision)
+            run = active(db, item)
+            if run:
+                if not Lease("cloud", run["run"]).live(db):
+                    run["state"] = "uncertain"
+                return run
             return pending(db, digest([item, revision])) or dict(state="idle")
+
+    @api.post("/items/{item}/run/{run}/reconcile")
+    def reconcile(item: str, run: str, spec: CloudReview):
+        if not spec.confirmed_stopped or not spec.reason.strip():
+            raise HTTPException(422, "请核对远端作业已停止并填写核对依据")
+        with engine.begin() as db:
+            governance.lock_record(db, item, spec.revision)
+            record = active(db, item)
+            if (
+                not record
+                or record["run"] != run
+                or record["revision"] != spec.revision
+                or record["fingerprint"] != spec.fingerprint
+            ):
+                raise HTTPException(409, "原作业已变化或已核对")
+            Lease("cloud", run).discard_stale(db)
+            close(db, record, "reconciled")
+            governance.record(
+                db,
+                item,
+                spec.revision,
+                "cloud",
+                run,
+                "reconciled",
+                fingerprint=spec.fingerprint,
+                reason=spec.reason.strip(),
+            )
+        return dict(state="reconciled")
 
     @api.post("/items/{item}/run", status_code=202)
     def submit(item: str, spec: Job, background: BackgroundTasks):
@@ -117,11 +192,27 @@ def router(engine, operations=None, active_jobs=None):
             row = governance.lock_record(db, item, spec.revision)
             governance.require_execution(db, item, spec.revision)
             key = digest([item, spec.revision])
-            payload = spec.model_dump()
+            if active(db, item):
+                raise HTTPException(409, "已有云作业，请先等待结束或核对。")
+            payload = spec.model_dump(
+                exclude={"request_id"} if not spec.request_id else set()
+            )
             if previous := pending(db, key):
                 if previous["spec"] != payload:
                     raise HTTPException(409, "请先处理已有的训练申请")
                 return previous
+            if spec.request_id:
+                for event in db.scalars(
+                    select(audit.c.payload).where(audit.c.item == item)
+                ):
+                    if (
+                        event["action"] == "training"
+                        and event["revision"] == spec.revision
+                        and event.get("spec", {}).get("request_id") == spec.request_id
+                    ):
+                        raise HTTPException(
+                            409, "此申请已处理，未重新申请训练。请查看审批记录。"
+                        )
             token = uuid.uuid4().hex
             request = dict(
                 id=token,
@@ -157,9 +248,11 @@ def router(engine, operations=None, active_jobs=None):
 
     def dispatch(item, revision, background, *, spec=None, token=None, vote=None):
         key = digest([item, revision])
-        run = "GCE-" + uuid.uuid4().hex
+        request_id = token or spec.request_id or uuid.uuid4().hex
+        run = "GCE-" + digest([item, revision, bool(token), request_id])[:32]
+        lease = Lease("cloud", run)
         request = None
-        with lock:
+        try:
             with engine.begin() as db:
                 row = governance.lock_record(db, item, revision)
                 if vote:
@@ -207,9 +300,39 @@ def router(engine, operations=None, active_jobs=None):
                 training = spec.mode == "screw"
                 if training and not request:
                     raise HTTPException(403, "请先审批训练申请")
-                target = (spec.zone, spec.vm)
-                if target in running:
-                    raise HTTPException(409, "该云主机已有作业，请等待结束")
+                signature = (
+                    vote.fingerprint if vote else digest([item, run, spec.model_dump()])
+                )
+                previous = db.scalar(
+                    select(cloud_runs.c.payload).where(cloud_runs.c.id == run)
+                )
+                if previous:
+                    if signature != previous["fingerprint"]:
+                        raise HTTPException(409, "云作业编号冲突")
+                    return dict(run=run)
+                record = dict(
+                    run=run,
+                    job="vl" + uuid.uuid4().hex,
+                    revision=revision,
+                    state="running",
+                    started=time.time(),
+                    zone=spec.zone,
+                    vm=spec.vm,
+                    mode=spec.mode,
+                    minutes=spec.minutes,
+                    approval=token,
+                    fingerprint=signature,
+                )
+                db.execute(
+                    cloud_runs.insert().values(
+                        id=run,
+                        item=item,
+                        active=item,
+                        target=digest([spec.zone, spec.vm]),
+                        payload=record,
+                    )
+                )
+                lease.acquire(db)
                 tracker.event(
                     run,
                     "已登记运行",
@@ -219,12 +342,15 @@ def router(engine, operations=None, active_jobs=None):
                 db.execute(
                     links.insert().values(id=key, payload=dict(run=run, source="local"))
                 )
-            running.add(target)
-            active_jobs.add((item, run))
+        except IntegrityError:
+            raise HTTPException(
+                409, "项目或云主机已有作业，请先等待结束或核对。"
+            ) from None
         args = Namespace(
             prepare=False,
             zxing=not training,
             run_id=run,
+            reserved_job=record["job"],
             run_on=spec.vm,
             zone=spec.zone,
             minutes=spec.minutes,
@@ -236,7 +362,7 @@ def router(engine, operations=None, active_jobs=None):
             ),
             optimize=spec.optimize,
         )
-        background.add_task(execute, args, target, item, revision, request)
+        background.add_task(execute, args, lease, item, record)
         return dict(run=run)
 
     if operations is not None:

@@ -439,7 +439,6 @@ const research = (() => {
       const limitK = retryObj?.override_limit_k ?? Math.max(1, Math.min(32, Math.round(Number(limitIn.value) || models.limitK(stage.value))));
       const st = getStudioState?.();
       const payload = {
-        id: crypto.randomUUID(),
         ...studyEvidence.attachment(st, !studioEvLbl.hidden && studioEv.checked,
           !studioPlanLbl.hidden && studioPlan.checked, !studioTraceLbl.hidden && studioTrace.checked),
         stage: stage.value,
@@ -458,7 +457,7 @@ const research = (() => {
       send.textContent = retryObj ? '二次确认重试中…' : '等待回复…';
       panel.refresh(); note.textContent = ''; retrySlot.replaceChildren();
       try {
-        const turn = await researchAPI('/items/' + item.id + '/messages', payload);
+        const turn = await identifiedRequest('/items/' + item.id + '/messages', payload, 'id');
         if (!panel.isConnected) return;
         if (message.value.trim() === text) message.value = '';
         if (!history.some(m => m.revision === item.revision)) log.replaceChildren();

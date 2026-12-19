@@ -3,8 +3,6 @@
 import csv
 import hashlib
 import json
-from . import local_worker, governance, holdout, probes, label_check
-from .research import local_runs
 import sys
 import threading
 import time
@@ -18,18 +16,20 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 import httpx
 
-from . import grounding, pipeline
+from . import grounding, pipeline, local_worker, governance, holdout, probes, label_check
+from .leases import Lease
 from .assistant import (
     RECOMMENDED_LIMITS_K,
     RetryConfirmation,
     usage_output,
     validate_retry_permission,
 )
-from .quota import register
+from .quota import register, accounting
 from .policy import Strict
 from .store import ROOT, digest
 from .research import (
     NOTEBOOK_FILES,
+    local_runs,
     find,
     get_execution_policy,
     ledger,
@@ -228,13 +228,10 @@ def _colab_cell(item: str, revision: int, gpu: str) -> str:
     )
 
 
-def router(engine, model_access, active_jobs=None):
-    active_jobs = set() if active_jobs is None else active_jobs
+def router(engine, model_access):
     api = APIRouter(prefix="/items/{item}/studio")
     a = study_artifacts
-    local_lock = threading.Lock()
-    review_changed = threading.Condition(local_lock)
-    local_jobs: dict[tuple[str, int], dict] = {}
+    review_changed = threading.Condition()
 
     def study(db, item, revision):
         r = find(db, item)
@@ -256,7 +253,7 @@ def router(engine, model_access, active_jobs=None):
             )
         )
 
-    def upsert_trace(item: str, revision: int, text: str, *, local=False):
+    def upsert_trace(item: str, revision: int, text: str, *, local=None):
         trace = pipeline.parse(text)
         c = trace["contract"]
         if c["project"] != item or c["revision"] != revision:
@@ -266,7 +263,18 @@ def router(engine, model_access, active_jobs=None):
         trace["origin"] = origin
         norm = text.rstrip("\r\n") + "\n"
         with engine.begin() as db:
-            study(db, item, revision)
+            if local:
+                token, owner = local
+                governance.lock_record(db, item, revision)
+                job = active_run(db, item, revision, token)
+                owner.guard(db)
+                if not job["trace_id"]:
+                    job["trace_id"] = key
+                    db.execute(local_runs.update().where(local_runs.c.id == token).values(payload=job))
+                elif job["trace_id"] != key:
+                    raise HTTPException(409, "回执与原作业不符")
+            else:
+                study(db, item, revision)
             prev = read(db, item, revision, key)
             if prev:
                 if prev.get("origin", "模拟示例" if c.get("simulated") else "用户导入") != origin:
@@ -394,6 +402,7 @@ def router(engine, model_access, active_jobs=None):
             ),
             model="main",
             input_hash=digest(prompt),
+            intent_hash=digest(["plan", item, prompt]),
             usage={},
             limit_k=effective_limit_k,
             is_retry=is_retry, attempt=retry_attempt, operation="plan",
@@ -403,92 +412,87 @@ def router(engine, model_access, active_jobs=None):
         )
         try:
             with engine.begin() as db:
-                register(db, item, revision, entry, prompt, grounding.SYSTEM)
+                lease = register(db, item, revision, entry, prompt, grounding.SYSTEM)
         except IntegrityError:
             raise HTTPException(
                 409,
                 "该请求已登记，请检查调用账本。系统不会自动重发；如上次失败，请在确认失败原因与超额风险后发起二次确认重试。",
             ) from None
 
-        start = time.monotonic()
-        try:
-            response = model_access(
-                spec.route,
-                prompt,
-                grounding.SYSTEM,
-                limit_k=effective_limit_k,
-            )
-            entry.update(
-                model=response["model"],
-                usage=response["usage"],
-                connection=response["connection"],
-            )
-            raw_reply = response["reply"].strip()
-            if raw_reply.startswith("```"):
-                raw_reply = (
-                    raw_reply.removeprefix("```json")
-                    .removeprefix("```")
-                    .removesuffix("```")
-                    .strip()
+        with accounting(engine, lease, entry) as settle:
+            try:
+                response = model_access(
+                    spec.route,
+                    prompt,
+                    grounding.SYSTEM,
+                    limit_k=effective_limit_k,
                 )
-            body = grounding.ResearchPlan.model_validate_json(
-                raw_reply
-            ).validate_sources(context)
-            record = dict(
-                id=canonical_key,
-                created=time.time(),
-                packet=spec.packet,
-                plan=body,
-                model=response["model"],
-                usage=entry["usage"],
-                limit_k=effective_limit_k,
-                is_retry=is_retry,
-                retry_of=retry_spec.failed_call_id if is_retry else "",
-                revision=revision,
-                hash=digest([item, context["id"], body]),
-            )
-            with engine.begin() as db:
-                study(db, item, revision)
-                add(db, item, revision, canonical_key, "plan", record)
-            entry.update(status="完成", outcome="已校验引用编号，建议仍需实验验证")
-            return record
-        except Exception as exc:
-            usage = getattr(exc, "usage", entry["usage"]) or {}
-            out_tok = usage_output(usage)
-            cap = effective_limit_k * 1000
-            if isinstance(exc, HTTPException):
-                err_msg = str(exc.detail)
-                err_code = getattr(exc, "error_code", "provider_error")
-            elif out_tok >= max(1, cap - 32):
-                err_code = "output_limit_reached"
-                err_msg = (
-                    f"达到推理+输出合并额度上限（{effective_limit_k} k tokens，实际输出 {out_tok} tokens），"
-                    "模型计划 JSON 被截断。建议提高本次额度后进行二次确认重试。"
+                entry.update(
+                    model=response["model"],
+                    usage=response["usage"],
+                    connection=response["connection"],
                 )
-            elif isinstance(exc, ValidationError):
-                err_code = "plan_schema_invalid"
-                err_msg = "模型未返回符合三阶段协议的完整 JSON 计划，未创建实验。"
-            elif isinstance(exc, ValueError):
-                err_code = "citation_invalid"
-                err_msg = f"证据引用校验未通过：{exc}"
-            else:
-                err_code = "plan_validation_failed"
-                err_msg = "模型或证据校验失败"
-            entry.update(
-                status="失败",
-                usage=usage,
-                error=err_msg,
-                error_code=err_code,
-            )
-            if isinstance(exc, HTTPException):
-                raise
-            raise HTTPException(422, err_msg) from None
-        finally:
-            entry["duration"] = round((time.monotonic() - start) * 1000)
-            with engine.begin() as db:
-                db.execute(
-                    ledger.update().where(ledger.c.id == call_key).values(payload=entry)
+                raw_reply = response["reply"].strip()
+                if raw_reply.startswith("```"):
+                    raw_reply = (
+                        raw_reply.removeprefix("```json")
+                        .removeprefix("```")
+                        .removesuffix("```")
+                        .strip()
+                    )
+                body = grounding.ResearchPlan.model_validate_json(
+                    raw_reply
+                ).validate_sources(context)
+                record = dict(
+                    id=canonical_key,
+                    created=time.time(),
+                    packet=spec.packet,
+                    plan=body,
+                    model=response["model"],
+                    usage=entry["usage"],
+                    limit_k=effective_limit_k,
+                    is_retry=is_retry,
+                    retry_of=retry_spec.failed_call_id if is_retry else "",
+                    revision=revision,
+                    hash=digest([item, context["id"], body]),
                 )
+                with engine.begin() as db:
+                    study(db, item, revision)
+                    add(db, item, revision, canonical_key, "plan", record)
+                    entry.update(status="完成", outcome="已校验引用编号，建议仍需实验验证")
+                    settle(db)
+                return record
+            except Exception as exc:
+                usage = getattr(exc, "usage", entry["usage"]) or {}
+                out_tok = usage_output(usage)
+                cap = effective_limit_k * 1000
+                if isinstance(exc, HTTPException):
+                    err_msg = str(exc.detail)
+                    err_code = getattr(exc, "error_code", "provider_error")
+                elif out_tok >= max(1, cap - 32):
+                    err_code = "output_limit_reached"
+                    err_msg = (
+                        f"达到推理+输出合并额度上限（{effective_limit_k} k tokens，实际输出 {out_tok} tokens），"
+                        "模型计划 JSON 被截断。建议提高本次额度后进行二次确认重试。"
+                    )
+                elif isinstance(exc, ValidationError):
+                    err_code = "plan_schema_invalid"
+                    err_msg = "模型未返回符合三阶段协议的完整 JSON 计划，未创建实验。"
+                elif isinstance(exc, ValueError):
+                    err_code = "citation_invalid"
+                    err_msg = f"证据引用校验未通过：{exc}"
+                else:
+                    err_code = "plan_validation_failed"
+                    err_msg = "模型或证据校验失败"
+                entry.update(
+                    status="失败",
+                    usage=usage,
+                    error=err_msg,
+                    error_code=err_code,
+                )
+                if isinstance(exc, HTTPException):
+                    raise
+                raise HTTPException(422, err_msg) from None
 
     @api.get("")
     def history(item: str, revision: int):
@@ -683,45 +687,54 @@ def router(engine, model_access, active_jobs=None):
             ),
         )
 
-    def save_review(item, revision, job, review, actor):
-        # Caller holds local_lock. Publish in-memory state only after durable audit.
-        with engine.begin() as db:
-            governance.lock_record(db, item, revision)
-            if review["state"] != "rejected":
-                governance.require_execution(db, item, revision)
-            changed = db.execute(
-                local_runs.update()
-                .where(local_runs.c.id == job["id"], local_runs.c.active == item)
-                .values(payload=dict(job, review=review))
-            )
-            if not changed.rowcount:
-                raise HTTPException(409, "作业已失效")
-            governance.record(
-                db, item, revision, "verify", job["id"], review["state"],
-                actor=actor, trace_id=job["trace_id"], fingerprint=review["fingerprint"],
-                candidate=review["candidate"], reason=review.get("reason", ""),
-            )
+    def active_run(db, item, revision, token):
+        job = db.scalar(select(local_runs.c.payload).where(
+            local_runs.c.id == token, local_runs.c.active == item,
+            local_runs.c.item == item, local_runs.c.revision == revision,
+        ).with_for_update())
+        if not job or job["status"] != "running":
+            raise HTTPException(409, "作业已失效")
+        return job
+
+    def run_view(db, job):
+        if job["status"] == "running" and not Lease("local", job["id"]).live(db):
+            return dict(job, status="uncertain", error="原进程心跳中断，保留回执，未自动重跑。")
+        return job
+
+    def save_review(db, item, revision, job, review, actor):
+        if review["state"] != "rejected":
+            governance.require_execution(db, item, revision)
         job["review"] = review
+        db.execute(local_runs.update().where(local_runs.c.id == job["id"]).values(payload=job))
+        governance.record(
+            db, item, revision, "verify", job["id"], review["state"],
+            actor=actor, trace_id=job["trace_id"], fingerprint=review["fingerprint"],
+            candidate=review["candidate"], reason=review.get("reason", ""),
+        )
 
     @api.post("/run-local/{token}/decision")
     def decide_verify(item: str, token: str, spec: governance.BoundDecision):
         reason = spec.reason.strip()
         if not reason:
             raise HTTPException(422, "请填写复验审批理由")
-        with review_changed:
-            job = local_jobs.get((item, spec.revision))
-            review = (job or {}).get("review", {})
+        with engine.begin() as db:
+            governance.lock_record(db, item, spec.revision)
+            job = active_run(db, item, spec.revision, token)
+            review = job.get("review", {})
             if (
-                not job or job["id"] != token or job["status"] != "running"
-                or review.get("state") != "pending"
-                or review["fingerprint"] != spec.fingerprint
-                or time.time() >= job["deadline"]
+                review.get("state") != "pending" or review["fingerprint"] != spec.fingerprint
+                or not Lease("local", token).live(db) or time.time() >= job["deadline"]
             ):
                 raise HTTPException(409, "复验申请已失效，请刷新运行状态")
+            if spec.action == "approve":
+                trace = read(db, item, spec.revision, job["trace_id"])
+                if not trace or digest([token, job["request_hash"], trace["text"], review["candidate"]]) != spec.fingerprint:
+                    raise HTTPException(409, "冻结证据已变化，未放行复验")
             state = "approved" if spec.action == "approve" else "rejected"
-            save_review(item, spec.revision, job, dict(review, state=state, reason=reason), "local_user")
+            save_review(db, item, spec.revision, job, dict(review, state=state, reason=reason), "local_user")
+        with review_changed:
             review_changed.notify_all()
-            return dict(job)
+        return job
 
     @api.post("/run-local", status_code=202)
     def run_local(item: str, spec: LocalRunRequest):
@@ -761,103 +774,88 @@ def router(engine, model_access, active_jobs=None):
                 422,
                 f"时限 ({max_minutes} 分钟) 超出本机轻量策略约束（≤ {pol['local_mac_max_minutes']} 分钟）。",
             )
-        slot = (item, spec.revision)
         run_token = digest([item, spec.revision, spec.request_id or uuid.uuid4().hex])
         adapter_sha = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
         request_hash = digest(
             [spec.model_dump(), adapter_sha, plan_hash, max_trials, max_minutes]
         )
-        with local_lock:
-            with engine.connect() as db:
-                prior_job = db.scalar(
-                    select(local_runs.c.payload).where(local_runs.c.id == run_token)
-                )
-            if prior_job:
-                if prior_job["request_hash"] != request_hash:
-                    raise HTTPException(409, "本次授权编号已用于不同的脚本或运行条件。")
-                if (
-                    prior_job["status"] == "running"
-                    and (item, run_token) not in active_jobs
-                ):
-                    return dict(
-                        prior_job, status="uncertain", error="原作业状态待核对。"
-                    )
-                return prior_job
-            prev = local_jobs.get(slot)
-            if prev and prev.get("status") == "running":
-                raise HTTPException(409, "当前研究版本已有本地实验正在运行，请等待完成。")
-            job_state = dict(
-                id=run_token,
-                request_hash=request_hash,
-                status="running",
-                adapter=str(candidate_path.name),
-                adapter_sha256=adapter_sha,
-                started=time.time(),
-                ended=None,
-                trace_id="",
-                error="",
-                platform=sys.platform,
-                deadline=time.time() + max_minutes * 60,
-            )
-            try:
-                with engine.begin() as db:
-                    governance.lock_record(db, item, spec.revision)
-                    charter = governance.require_execution(db, item, spec.revision)
-                    db.execute(
-                        local_runs.insert().values(
-                            id=run_token,
-                            item=item,
-                            revision=spec.revision,
-                            active=item,
-                            payload=job_state,
-                        )
-                    )
-                    governance.record(
-                        db,
-                        item,
-                        spec.revision,
-                        "execute",
-                        run_token,
-                        "authorized",
-                        adapter_sha256=adapter_sha,
-                        trials=max_trials,
-                        minutes=max_minutes,
-                        mode=charter.get("governance_mode", "supervised"),
-                        plan=plan_hash,
-                    )
-            except IntegrityError:
-                raise HTTPException(
-                    409, "检测到重复提交或未核对的本地作业，未再次执行。"
-                ) from None
-            active_jobs.add((item, run_token))
-            local_jobs[slot] = job_state
-
-        def persist(finished=False):
+        lease = Lease("local", run_token)
+        job_state = dict(
+            id=run_token,
+            request_hash=request_hash,
+            status="running",
+            adapter=str(candidate_path.name),
+            adapter_sha256=adapter_sha,
+            started=time.time(),
+            ended=None,
+            trace_id="",
+            error="",
+            platform=sys.platform,
+            deadline=time.time() + max_minutes * 60,
+        )
+        try:
             with engine.begin() as db:
-                if finished and "probe" in job_state:
-                    row = governance.lock_record(db, item, spec.revision)
+                governance.lock_record(db, item, spec.revision)
+                prior = db.scalar(select(local_runs.c.payload).where(local_runs.c.id == run_token))
+                if prior:
+                    if prior["request_hash"] != request_hash:
+                        raise HTTPException(409, "本次授权编号已用于不同的脚本或运行条件。")
+                    return run_view(db, prior)
+                lease.acquire(db)
+                charter = governance.require_execution(db, item, spec.revision)
+                db.execute(
+                    local_runs.insert().values(
+                        id=run_token,
+                        item=item,
+                        revision=spec.revision,
+                        active=item,
+                        payload=job_state,
+                    )
+                )
+                governance.record(
+                    db,
+                    item,
+                    spec.revision,
+                    "execute",
+                    run_token,
+                    "authorized",
+                    adapter_sha256=adapter_sha,
+                    trials=max_trials,
+                    minutes=max_minutes,
+                    mode=charter.get("governance_mode", "supervised"),
+                    plan=plan_hash,
+                )
+        except IntegrityError:
+            raise HTTPException(409, "已有本地作业或待核对作业，未再次执行。") from None
+
+        def finish():
+            with engine.begin() as db:
+                row = governance.lock_record(db, item, spec.revision)
+                if not lease.release(db):
+                    return  # A manual reconciliation already fenced out this worker.
+                current = active_run(db, item, spec.revision, run_token)
+                if "review" in current:
+                    review = current["review"]
+                    if review["state"] == "pending":
+                        review["state"] = "expired"
+                    job_state["review"] = review
+                if "probe" in job_state:
                     governance.propose_finding(db, item, row, job_state)
-                changed = db.execute(
+                db.execute(
                     local_runs.update()
                     .where(local_runs.c.id == run_token, local_runs.c.active == item)
-                    .values(active=None if finished else item, payload=dict(job_state))
+                    .values(active=None, payload=job_state)
                 )
-                if not changed.rowcount:
-                    raise RuntimeError("作业已失效")
-                if finished:
-                    governance.record(
-                        db,
-                        item,
-                        spec.revision,
-                        "execute",
-                        run_token,
-                        job_state["status"],
-                        actor="worker",
-                        trace_id=job_state["trace_id"],
-                    )
+                governance.record(
+                    db, item, spec.revision, "execute", run_token,
+                    job_state["status"], actor="worker", trace_id=job_state["trace_id"],
+                )
 
         def recheck():
+            if time.time() >= job_state["deadline"]:
+                raise TimeoutError("已到原作业时限，未放行新动作。")
             with engine.connect() as db:
+                lease.guard(db)
                 governance.require_execution(db, item, spec.revision)
             if sys.platform == "darwin" and not get_execution_policy(engine)["allow_local_mac"]:
                 raise ValueError("本机执行开关已关闭")
@@ -894,43 +892,48 @@ def router(engine, model_access, active_jobs=None):
                 fingerprint=digest([run_token, request_hash, trace["text"], candidate]),
                 reason="任务书预授权" if automatic else "",
             )
-            with review_changed:
-                save_review(item, spec.revision, job_state, review, "worker")
-                decided = review_changed.wait_for(
-                    lambda: job_state["review"]["state"] != "pending",
-                    timeout=max(0, deadline - time.monotonic()),
-                )
-                if not decided:
+            with engine.begin() as db:
+                governance.lock_record(db, item, spec.revision)
+                current = active_run(db, item, spec.revision, run_token)
+                lease.guard(db)
+                save_review(db, item, spec.revision, current, review, "worker")
+            while review["state"] == "pending":
+                remaining = min(deadline - time.monotonic(), job_state["deadline"] - time.time())
+                if remaining <= 0:
                     raise TimeoutError("等待复验审批超时，未放行封存集")
-                if job_state["review"]["state"] != "approved":
-                    raise ValueError("已驳回复验，保留开发集结果，未放行封存集")
+                with review_changed:
+                    review_changed.wait(timeout=min(remaining, 0.4))
+                with engine.connect() as db:
+                    current = active_run(db, item, spec.revision, run_token)
+                    lease.guard(db)
+                    review = current["review"]
+            if review["state"] != "approved":
+                raise ValueError("已驳回复验，保留开发集结果，未放行封存集")
             recheck()
 
         def worker():
             def publish(text):
-                saved = upsert_trace(item, spec.revision, text, local=True)
-                with local_lock:
-                    if job_state["trace_id"] != saved["id"]:
-                        job_state["trace_id"] = saved["id"]
-                        persist()
+                saved = upsert_trace(item, spec.revision, text, local=(run_token, lease))
+                job_state["trace_id"] = saved["id"]
 
             try:
-                recheck()
-                local_worker.run(
-                    dict(
-                        path=str(candidate_path),
-                        sha=adapter_sha,
-                        revision=spec.revision,
-                        item=item,
-                        trials=max_trials,
-                        seconds=max_minutes * 60,
-                        plan_hash=plan_hash,
-                        rules=charter["rules"],
-                        human_override=charter.get("human_override", False),
-                    ),
-                    publish,
-                    checkpoint=checkpoint,
-                )
+                with lease.heartbeat(engine):
+                    recheck()
+                    local_worker.run(
+                        dict(
+                            path=str(candidate_path),
+                            sha=adapter_sha,
+                            revision=spec.revision,
+                            item=item,
+                            trials=max_trials,
+                            seconds=max(1, int(job_state["deadline"] - time.time())),
+                            plan_hash=plan_hash,
+                            rules=charter["rules"],
+                            human_override=charter.get("human_override", False),
+                        ),
+                        publish,
+                        checkpoint=checkpoint,
+                    )
                 final = dict(status="completed", ended=time.time())
             except Exception as exc:
                 if isinstance(exc, probes.Blocked):
@@ -950,24 +953,16 @@ def router(engine, model_access, active_jobs=None):
                         detail += "。末条回执写入失败，保留上次快照。"
                 final = dict(status="failed", ended=time.time(), error=detail)
 
-            with local_lock:
-                if job_state.get("review", {}).get("state") == "pending":
-                    job_state["review"] = dict(job_state["review"], state="expired")
-                job_state.update(final)
-                try:
-                    persist(finished=True)
-                finally:
-                    active_jobs.discard((item, run_token))
+            job_state.update(final)
+            finish()
 
         try:
             threading.Thread(target=worker, daemon=True).start()
         except RuntimeError:
-            active_jobs.discard((item, run_token))
             job_state.update(status="failed", ended=time.time(), error="无法启动工作线程")
-            persist(finished=True)
+            finish()
             raise HTTPException(503, job_state["error"]) from None
-        with local_lock:
-            return dict(job_state)
+        return run_local_status(item, spec.revision)
 
     @api.post("/run-local/{token}/reconcile")
     def reconcile(
@@ -975,18 +970,12 @@ def router(engine, model_access, active_jobs=None):
     ):
         if not confirmed_stopped:
             raise HTTPException(403, "需先确认原进程已停止。")
-        with local_lock, engine.begin() as db:
+        with engine.begin() as db:
             governance.lock_record(db, item, revision)
-            job = db.scalar(
-                select(local_runs.c.payload).where(
-                    local_runs.c.id == token,
-                    local_runs.c.item == item,
-                    local_runs.c.revision == revision,
-                    local_runs.c.active == item,
-                )
-            )
-            if not job or (item, token) in active_jobs or time.time() < job["deadline"]:
-                raise HTTPException(409, "未到时限、作业仍在运行或已经核对。")
+            job = active_run(db, item, revision, token)
+            if time.time() < job["deadline"]:
+                raise HTTPException(409, "尚未到原作业时限。")
+            Lease("local", token).discard_stale(db)
             if job.get("review", {}).get("state") == "pending":
                 job["review"] = dict(job["review"], state="expired")
             job.update(
@@ -994,6 +983,21 @@ def router(engine, model_access, active_jobs=None):
                 ended=time.time(),
                 error="进程中断，人工确认已停止。保留回执，未重新提交。",
             )
+            if job["trace_id"]:
+                trace = read(db, item, revision, job["trace_id"])
+                if trace and trace.get("origin") == "本机运行":
+                    receipt = pipeline.parse(trace["text"])
+                    if receipt["outcome"] and job.get("review", {}).get("state") == "approved":
+                        job.update(status="completed", error="")
+                    elif receipt["status"] == "进行中":
+                        end = pipeline.Event(
+                            run=trace["run"], seq=trace["seq"]+1,
+                            at=max(time.time(), receipt["updated"]), phase="error",
+                            kind="end", note="原执行中断，保留回执，未生成结论",
+                        )
+                        trace.update(status="执行失败", seq=end.seq,
+                            text=trace["text"]+end.model_dump_json(exclude_defaults=True)+"\n")
+                        db.execute(a.update().where(a.c.id==trace["id"]).values(payload=trace, seq=end.seq))
             db.execute(
                 local_runs.update()
                 .where(local_runs.c.id == token)
@@ -1005,7 +1009,7 @@ def router(engine, model_access, active_jobs=None):
                 revision,
                 "reconcile",
                 token,
-                "interrupted",
+                "completed" if job["status"] == "completed" else "interrupted",
                 trace_id=job["trace_id"],
             )
         return job
@@ -1014,26 +1018,15 @@ def router(engine, model_access, active_jobs=None):
     def run_local_status(item: str, revision: int):
         with engine.connect() as db:
             study(db, item, revision)
-        with local_lock:
-            local = local_jobs.get((item, revision))
-            if local:
-                return dict(local)
-        with engine.connect() as db:
             latest = max(
                 db.scalars(
                     select(local_runs.c.payload).where(
                         local_runs.c.item == item, local_runs.c.revision == revision
                     )
                 ),
-                key=lambda x: x["started"],
+                key=lambda x: (x["status"] == "running", x["started"]),
                 default=None,
             )
-        if latest and latest["status"] == "running":
-            return dict(
-                latest,
-                status="uncertain",
-                error="原工作进程状态未知，请核对运行记录，未自动重试。",
-            )
-        return latest or dict(status="idle")
+            return run_view(db, latest) if latest else dict(status="idle")
 
     return api

@@ -350,7 +350,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     }
     if (state.localJob?.status === 'running' && state.localJob.review?.state === 'pending') {
       macPane.append(verificationPanel(state.localJob, pol.allow_local_mac));
-    } else if (!pol.allow_local_mac) {
+    } else if (!pol.allow_local_mac && state.localJob?.status !== 'uncertain') {
       macPane.append(el('p', '当前为默认硬约束状态：禁止在 Mac 上运行实验。打开上方开关即可授权本机运行轻量级验证或自定义适配器脚本。', 'v4-warn'));
     } else {
       const adapterSel = el('select', '');
@@ -374,7 +374,6 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         '，记录指纹（不自动执行计划文本）');
       linkBox.hidden = true;
       const [macAuthBox, macAuth] = check('我已审阅此脚本并授权本次执行。独立进程仍有本机文件访问权限，请只运行可信脚本。');
-      let requestId = crypto.randomUUID();
       const runStatus = el('p', '', 'muted');
       const runBtn = button('在 Mac 本地运行轻量实验', async () => {
         if (!macAuth.checked) return;
@@ -382,10 +381,10 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         if (!target) { fail(Error('请填写本地 .py 适配器路径。')); return; }
         runBtn.disabled = true; error.textContent = '';
         try {
-          const job = await researchAPI(api + '/run-local', {
-            revision, adapter: target, authorize_local: true, request_id: requestId,
+          const job = await identifiedRequest(api + '/run-local', {
+            revision, adapter: target, authorize_local: true,
             plan_id: linkPlan.checked && !linkBox.hidden ? chosenPlan.id : "",
-          });
+          }, 'request_id');
           state.localJob = job;
           runStatus.textContent = '已启动本地运行（' + job.adapter + '），正在实时写入大屏…';
           renderExecutionRunners();
@@ -394,7 +393,6 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       }, 'primary');
       runBtn.disabled = true;
       macAuth.onchange = () => {
-        if (macAuth.checked) requestId = crypto.randomUUID();
         runBtn.disabled = !macAuth.checked;
       };
 
@@ -411,6 +409,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         macPane.append(runStatus);
       } else if (state.localJob?.status === 'uncertain') {
         const lost = state.localJob;
+        runStatus.textContent = '执行进程心跳中断，已保留回执。请先检查原作业。';
         const [confirmBox, confirmed] = check('已核对原进程停止，保留证据并解除锁定，不重新运行。');
         const release = button('确认中断', async () => {
           if (!confirmed.checked) return;

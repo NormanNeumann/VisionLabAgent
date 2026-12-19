@@ -1,4 +1,4 @@
-"""Read-only project views over the original and current local training databases."""
+"""Project telemetry, usage and explicit reconciliation of uncertain model calls."""
 
 from contextlib import closing
 import os, sqlite3
@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from .store import ROOT, digest, act_events
 from .policy import Strict
 from .research import find, links, ledger
-from .quota import totals
+from .quota import totals, pending_review, fingerprint, reconcile, Reconciliation
 
 
 def sources():
@@ -131,14 +131,25 @@ def router(engine, operations=None):
         with engine.connect() as db:
             binding = current(db, item, revision)
             quota = totals(db, find(db, item).get('project') or item)
-            calls = [
-                {**{k: v for k, v in payload.items() if k != "completed_hops"}, "id": row_id}
-                for row_id, payload in db.execute(
-                    select(ledger.c.id, ledger.c.payload).where(
-                        ledger.c.item == item, ledger.c.revision == revision
-                    )
-                )
-            ]
+            calls, outstanding = [], []
+            for key, old_rev, payload in db.execute(
+                select(ledger.c.id, ledger.c.revision, ledger.c.payload)
+                .where(ledger.c.item == item)
+            ):
+                if pending_review(db, key, payload):
+                    outstanding.append(dict(
+                        id=key, revision=old_rev, model=payload.get("model"),
+                        started=payload.get("started"), role=payload.get("role"),
+                        reserved=payload.get("reserved_tokens"),
+                        extra=bool(payload.get("excluded_from_quota")),
+                        fingerprint=fingerprint(item, old_rev, key, payload),
+                    ))
+                    payload = dict(payload, status="待核对")
+                if revision == old_rev:
+                    calls.append(dict(
+                        {k:v for k,v in payload.items() if k not in ("completed_hops", "hop_result")},
+                        id=key,
+                    ))
             task, sep, version = binding["run"].rpartition(".v")
             actions = []
             if sep and version.isdecimal() and len(version) < 10:
@@ -157,7 +168,7 @@ def router(engine, operations=None):
         try:
             result = sample(binding)
             result.update(
-                quota=quota, choices=list(available()),
+                quota=quota, outstanding=outstanding, choices=list(available()),
                 actions=actions,
                 calls=sorted(calls, key=lambda x: x["started"]),
             )
@@ -166,6 +177,11 @@ def router(engine, operations=None):
             raise HTTPException(
                 503, "无法读取监控库，请检查采集器或数据库版本。"
             ) from None
+
+    @api.post("/calls/{key}/reconcile")
+    def reconcile_call(item: str, key: str, spec: Reconciliation):
+        with engine.begin() as db:
+            return reconcile(db, item, key, spec)
 
     @api.post("")
     def bind(item: str, spec: Binding):

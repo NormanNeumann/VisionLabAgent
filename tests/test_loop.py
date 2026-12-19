@@ -623,3 +623,20 @@ def test_policy_revocation_blocks_approval_and_preserves_cancel(setup):
     assert control(c, "approve", code=403)["status"] == "paused"
     assert control(c, "cancel")["status"] == "cancelled"
     assert not calls
+
+
+def test_second_server_cannot_recover_live_action(setup, monkeypatch):
+    c, start, _, calls = setup
+    second = start()
+    send = wire.perform
+
+    def controlled(r):
+        current = status(second)
+        assert current["live"] and current["status"] == "running"
+        control(second, "recover", code=409)
+        control(second, "pause")
+        return send(r)
+
+    monkeypatch.setattr(wire, "perform", controlled)
+    assert launch(c)["status"] == "paused"
+    assert len(calls) == 1 and not calls[0][1]

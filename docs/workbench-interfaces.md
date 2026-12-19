@@ -110,3 +110,20 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 | `GET /training?revision=N` | 返回 idle 或待审 T4 申请。申请包含 id、fingerprint 和冻结的 spec，原 run 及工作台 runtime.submit 共用此流程。 |
 | `POST /training/{token}/decision` | token 为待审申请 ID。批准后返回 run，执行结果以监控和审计为准。GCP 关闭仍可驳回。 |
 | `POST /studio/trace/{key}/labels` | 提交 revision、seq 和 text（UTF-8 CSV 内容，表头 id,label）。成功返回指纹和基线、候选各自的封存复算结果。仅复核基线时只有一组。重新读取 trace 时见 label_check，模拟、未完成、缺清单、样本或标签错配均拒绝。 |
+
+<a id="recovery-047"></a>
+## v0.4.7 中断恢复与计费核对
+
+以下路径以 `/api/research/items/{id}` 为前缀。所有核对写入仍要求工作台请求头，共享同一研究库。核对动作只更新数据库。过期版本、已处理记录、仍活跃的执行者或指纹不匹配返回 409。
+
+| 接口 | 约定 |
+|---|---|
+| `GET /studio/run-local/status?revision=N` | 有有效心跳返回 running，无心跳且未结束返回 uncertain。另一服务进程可以使用原作业 ID、版本与 review.fingerprint 提交原 decision。 |
+| `POST /studio/run-local/{token}/reconcile?revision=N&confirmed_stopped=true` | 原时限到期并失去心跳后才可核对。返回 completed 或 failed，待审复验置为 expired，已批准记录保留。 |
+| `GET /monitor?revision=N` | calls 仍为本版。outstanding 包含该条目跨版本待核对的调用 ID、原 revision、fingerprint、开始时间、模型、预留量与额外重试标记。costs.ledger 同步返回。 |
+| `POST /monitor/calls/{key}/reconcile` | JSON 含当前 revision、原 call_revision、fingerprint、confirmed_stopped=true、非空 reason 和整数 tokens（0 至 10¹²，不能低于已有回执）。正值标为已核账，0 标为已核实未计费的失败。后者仍需原版本和二次确认才能走重试接口。 |
+| `POST /run` | runtime.submit 共用。可传 request_id（1～64 位字母、数字、下划线或连字符）。相同版本、编号与参数的 ZXing 重发返回原 run。T4 同一申请只审批一次，已处理的编号不能再次申请。兼容未传编号的旧客户端，不能对其已结束后的新请求去重。 |
+| `GET /training?revision=N` | 原 idle 或 pending 之外，优先返回工业作业 running 或 uncertain，含 run、远端 job、vm、zone、mode、minutes、started 与 fingerprint。 |
+| `POST /run/{run}/reconcile` | JSON 含 revision、fingerprint、confirmed_stopped=true 和非空 reason。确认远端已结束后解除占用，允许 GCP 开关关闭时操作。不改写原审批或伪造成功回执。 |
+
+对话客户端应在响应丢失时复用原消息 id 和相同输入。本机作业也应复用原 request_id。网页在当前标签页保存未确认请求的摘要和随机编号。已结算的对话步骤只有在请求、输入和额度都匹配时才能复用。模型预留记录与计划结果写入使用同一研究库，监控接口不返回内部回复缓存。共享执行权每 5 秒续期，20 秒失效。未登记心跳的旧版「调用中」记录从开始时间起保留 180 秒等待期。升级时停止旧版服务，避免新旧执行器混用。

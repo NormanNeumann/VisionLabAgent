@@ -52,7 +52,51 @@ function projectDashboard(item, history, opts = {}) {
   );
 
   if (!embedded) root.append(head);
-  root.append(bar, notice, ...panes);
+  const recovery = el('section', '');
+  root.append(bar, notice, recovery, ...panes);
+
+  // Keep drafts and keyboard focus intact when the monitor refreshes.
+  const reviews = new Map();
+  function reconcileCalls(outstanding) {
+    for (const [key, node] of reviews) {
+      if (!outstanding.some(c => c.fingerprint === key)) {
+        node.remove(); reviews.delete(key);
+      }
+    }
+    for (const c of outstanding) {
+      if (reviews.has(c.fingerprint)) continue;
+      const card = el('section', '', 'v4-step');
+      const amount = el('input', ''), reason = el('input', ''), consent = el('input', '');
+      amount.type = 'number'; amount.min = '0'; amount.max = '1000000000000'; amount.required = true;
+      amount.placeholder = '账单总 Token 数';
+      reason.placeholder = '核对依据（请勿填写密钥）'; reason.maxLength = 500;
+      for (const input of [amount, reason]) input.setAttribute('aria-label', input.placeholder);
+      consent.type = 'checkbox';
+      const label = el('label', '', 'switch-label');
+      label.append(consent, el('span', '已确认调用结束并核对供应商账单'));
+      const error = el('p', '', 'error');
+      const submit = button('确认用量并记账', async () => {
+        if (!amount.reportValidity()) return;
+        if (!reason.value.trim()) { reason.focus(); return; }
+        if (!consent.checked) { consent.focus(); return; }
+        submit.disabled = true;
+        try {
+          await researchAPI(path + '/calls/' + encodeURIComponent(c.id) + '/reconcile', {
+            revision, call_revision:c.revision, fingerprint:c.fingerprint,
+            confirmed_stopped:true, tokens:amount.valueAsNumber, reason:reason.value.trim(),
+          });
+          root.forceRefresh();
+        } catch (e) { error.textContent = e.message; submit.disabled = false; }
+      }, 'primary');
+      card.append(el('h3', '模型计费待核对 · v' + c.revision),
+        el('p', [new Date(c.started).toLocaleString(), c.model || c.role, c.id.slice(0,12),
+          c.extra ? '额外重试' : '常规预留 ' + (c.reserved ?? '未知') + ' tokens'].join(' · ')),
+        el('p', '仅在确认未计费时填写 0。记账不会重发请求，也不会生成回复。', 'v4-warn'),
+        amount, reason, label, submit, error);
+      reviews.set(c.fingerprint, card);
+      recovery.append(card);
+    }
+  }
 
   let last = '', pending = false, current, timer, ticket = 0, urls = [], request = 0;
   const cleanup = () => { clearPlots(grid); urls.forEach(URL.revokeObjectURL); urls = []; };
@@ -130,6 +174,7 @@ function projectDashboard(item, history, opts = {}) {
       timeline.append(row);
     }
 
+    reconcileCalls(d.outstanding || []);
     acts.replaceChildren(); costs.replaceChildren();
     const stats = el('div', '', 'board-stats');
     const historical = (history || []).filter(t => t.revision === revision && !t.calls).map(t => ({ ...t, started: t.created, status: '完成', role: t.stage }));
@@ -271,11 +316,42 @@ function industrialRunner(item, enabled = true) {
   const review = el('section', '', 'v4-step');
   const notice = el('p', '', 'muted');
   box.append(review, notice);
+  async function refreshRun() {
+    try { renderRequest(await researchAPI(base + '/training?revision=' + item.revision)); }
+    catch (e) { notice.textContent = e.message; }
+  }
   function renderRequest(request) {
     review.replaceChildren();
-    review.hidden = request.state !== 'pending';
+    review.hidden = !['pending', 'running', 'uncertain'].includes(request.state);
     form.hidden = !review.hidden || !enabled;
     if (review.hidden) return;
+    if (request.run) {
+      const unknown = request.state === 'uncertain';
+      review.append(el('h3', unknown ? '云作业待核对' : '云作业执行中'),
+        el('p', [request.zone, request.vm, request.mode, request.run].join(' · ')),
+        el('small', '远端作业 ' + request.job),
+        button('刷新云作业状态', refreshRun, 'quiet'));
+      if (!unknown) return;
+      const stopped = el('input', ''), label = el('label', '', 'switch-label'), reason = el('input', '');
+      stopped.type = 'checkbox';
+      label.append(stopped, el('span', '已在云端确认原作业停止'));
+      reason.placeholder = '远端核对依据'; reason.maxLength = 500;
+      reason.setAttribute('aria-label', reason.placeholder);
+      const close = button('核对并解除占用', async () => {
+        if (!reason.value.trim()) { reason.focus(); return; }
+        if (!stopped.checked) { stopped.focus(); return; }
+        close.disabled = true;
+        try {
+          await researchAPI(base + '/run/' + request.run + '/reconcile', {
+            revision:item.revision, confirmed_stopped:true, fingerprint:request.fingerprint, reason:reason.value.trim(),
+          });
+          notice.textContent = '已核对，未再提交。请另行检查实例费用。';
+          await refreshRun();
+        } catch (e) { notice.textContent = e.message; close.disabled = false; }
+      });
+      review.append(el('p', '请检查原作业和实例账单。此操作不会停止实例或重新提交。', 'v4-warn'), reason, label, close);
+      return;
+    }
     const s = request.spec;
     const reason = el('input', '');
     reason.placeholder = '请填写训练审批理由';
@@ -291,7 +367,7 @@ function industrialRunner(item, enabled = true) {
         const result = await researchAPI(base + '/training/' + request.id + '/decision', {
           revision:item.revision, fingerprint:request.fingerprint, action, reason:reason.value.trim(),
         });
-        renderRequest(result);
+        await refreshRun();
         notice.textContent = result.run ? '已登记 · ' + result.run + '，请在活动与账本中核对远端状态。' : '已驳回，未提交云端训练。';
       } catch (e) {
         notice.textContent = e.message;
@@ -306,8 +382,7 @@ function industrialRunner(item, enabled = true) {
       el('small', '申请指纹 ' + request.fingerprint.slice(0,12)), reason, approve, reject);
   }
   review.hidden = form.hidden = true;
-  researchAPI(base + '/training?revision=' + item.revision).then(renderRequest)
-    .catch(e => { notice.textContent = e.message; });
+  refreshRun();
   if (!enabled) return box;
   mode.append(new Option('ZXing · 云端 CPU', 'zxing'), new Option('PaDiM → PatchCore · 云端 T4', 'screw'));
   mode.setAttribute('aria-label', '实验环境');
@@ -378,9 +453,10 @@ function industrialRunner(item, enabled = true) {
     if (mode.value === 'screw') Object.assign(payload, { data: data.value.trim(), weights: weights.value.trim() });
     try {
       notice.textContent = '';
-      const result = await researchAPI(base + '/run', payload);
+      const result = await identifiedRequest(base + '/run', payload, 'request_id');
       if (result.state === 'pending') { renderRequest(result); return; }
-      msg.textContent = '已登记 · ' + result.run + '，请在「活动、账本与旧监控」中确认云端执行状态。';
+      notice.textContent = '已登记 · ' + result.run + '，请在活动与账本中核对远端状态。';
+      await refreshRun();
     } catch (e) { msg.textContent = e.message; }
     finally { permission.checked = false; start.disabled = false; }
   };

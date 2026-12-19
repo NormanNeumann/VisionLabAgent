@@ -76,8 +76,8 @@ function charterReview(item) {
       const log = el('details','');
       log.append(el('summary','操作记录（' + data.audit.length + '）'));
       for (const event of data.audit) {
-        const verb = {labels:'封存标签复算',training:'云端训练',budget:'预算审批',probe:'本机探针',reduce_budget:'收紧预算',propose:'提交修订',approve:'批准',reject:'驳回',execute:'本机运行',verify:'封存复验',reconcile:'核对作业'}[event.action];
-        const result = {blocked:'已拦截',submitted:'已提交',rejected:'已驳回',expired:'已过期',applied:'已更新',interrupted:'中断',authorized:'已授权',completed:'已完成',failed:'失败',approved:'已批准',pending:'待审',human_override:'人工覆写'}[event.result];
+        const verb = {billing:'模型计费核对',cloud:'云作业',labels:'封存标签复算',training:'云端训练',budget:'预算审批',probe:'本机探针',reduce_budget:'收紧预算',propose:'提交修订',approve:'批准',reject:'驳回',execute:'本机运行',verify:'封存复验',reconcile:'核对作业'}[event.action];
+        const result = {reconciled:'已核对',uncertain:'待核对',reconciled_billed:'已记账',reconciled_unbilled:'确认未计费',blocked:'已拦截',submitted:'已提交',rejected:'已驳回',expired:'已过期',applied:'已更新',interrupted:'中断',authorized:'已授权',completed:'已完成',failed:'失败',approved:'已批准',pending:'待审',human_override:'人工覆写'}[event.result];
         log.append(el('p', [new Date(event.at).toLocaleString(), 'v'+event.revision,
           event.actor==='worker'?'执行器':'本机用户', verb, result, event.target.slice(0,8), event.reason].filter(Boolean).join(' · ')));
       }

@@ -13,12 +13,13 @@ from pydantic import Field, model_validator
 from sqlalchemy import select
 
 from .credentials import Secrets
+from .governance import lock_record
 from .policy import Strict
 from .research import find, history, items, messages, settings, ledger, study_artifacts
 from .team import ROLES, VERSION, coordinate
 from .routing import Endpoint, request
 from .store import digest
-from .quota import register
+from .quota import register, accounting
 
 
 STAGES = {k: v[1] for k, v in ROLES.items()}
@@ -479,7 +480,7 @@ def context(db, item, question):
     return prompt
 
 
-def model_router(engine, transport=None, secret_store=None, operations=None, active_jobs=None):
+def model_router(engine, transport=None, secret_store=None, operations=None):
     router = APIRouter()
     vault = secret_store if secret_store is not None else Secrets()
     lock = threading.RLock()
@@ -717,12 +718,10 @@ def model_router(engine, transport=None, secret_store=None, operations=None, act
                 if route_id(cur_state, question.stage) != question.route:
                     raise HTTPException(409, "模型配置已更新，已停止后续调用。")
                 profile = resolve(state, role)
-                key = vault.get(profile)
                 override_k = original["max_output_k_tokens"] if role == question.stage else None
                 if retry_hop:
                     override_k = retry_spec.override_limit_k or failed["limit_k"]
                 effective_limit_k = resolve_limit_k(cur_state, role, override_k)
-            start = time.monotonic()
             call_id = (
                 digest(["dialogue-retry", retry_spec.failed_call_id])
                 if retry_hop else digest([item, question.id, hop])
@@ -741,6 +740,8 @@ def model_router(engine, transport=None, secret_store=None, operations=None, act
                 status="调用中",
                 limit_k=effective_limit_k,
                 operation="dialogue", request_hash=request_hash, input_hash=hop_hash,
+                intent_hash=digest(["dialogue", item, question.stage, question.text.strip()]),
+                original_question=original, completed_hops=list(completed),
                 is_retry=retry_hop, attempt=retry_attempt if retry_hop else 0,
                 retry_of=retry_spec.failed_call_id if retry_hop else "",
                 confirmed_reason=retry_spec.confirmed_reason if retry_hop else "",
@@ -748,47 +749,63 @@ def model_router(engine, transport=None, secret_store=None, operations=None, act
             )
             from sqlalchemy.exc import IntegrityError
 
+            # Existing receipts are immutable. Check before opening the keychain.
+            # The unique ledger ID still arbitrates racing first attempts.
+            with engine.connect() as db:
+                previous = db.scalar(select(ledger.c.payload).where(
+                    ledger.c.id == call_id, ledger.c.item == item,
+                    ledger.c.revision == question.revision,
+                ))
+            if previous:
+                if (previous.get("status") == "完成" and previous.get("hop_result")
+                    and previous["message"] == question.id
+                    and previous.get("request_hash") == request_hash
+                    and previous.get("input_hash") == hop_hash
+                    and previous.get("limit_k") == effective_limit_k):
+                    cached = previous.pop("hop_result")
+                    completed.append(dict(hash=hop_hash, result=cached))
+                    calls.append(previous)
+                    return cached
+                raise HTTPException(409, "该调用已登记，未重发，请核对账本。")
+            key = vault.get(profile)
             try:
                 with engine.begin() as db:
-                    register(db, item, question.revision, entry, text, system)
+                    lease = register(db, item, question.revision, entry, text, system)
             except IntegrityError:
                 raise HTTPException(409, "该请求已发出，请检查调用账本。") from None
             calls.append(entry)
-            try:
-                result = ask(
-                    profile,
-                    key,
-                    text,
-                    transport,
-                    system=system,
-                    limit_k=effective_limit_k,
-                )
-                entry.update(
-                    status="完成",
-                    usage=result["usage"],
-                    model=result["model"],
-                    reported=result["reported"],
-                )
-                completed.append(dict(hash=hop_hash, result=result))
-                if assignment:
-                    entry["outcome"] = result["reply"][:8000]
-                return result
-            except HTTPException as exc:
-                entry.update(
-                    status="失败",
-                    error=exc.detail, original_question=original, completed_hops=completed,
-                    error_code=getattr(exc, "error_code", "provider_error"),
-                    usage=getattr(exc, "usage", {}),
-                )
-                raise
-            finally:
-                entry["duration"] = round((time.monotonic() - start) * 1000)
-                with engine.begin() as db:
-                    db.execute(
-                        ledger.update()
-                        .where(ledger.c.id == call_id)
-                        .values(payload=entry)
+            with accounting(engine, lease, entry):
+                try:
+                    result = ask(
+                        profile,
+                        key,
+                        text,
+                        transport,
+                        system=system,
+                        limit_k=effective_limit_k,
                     )
+                    entry.update(
+                        status="完成",
+                        usage=result["usage"],
+                        model=result["model"],
+                        reported=result["reported"],
+                    )
+                    entry["hop_result"] = result
+                    entry.pop("completed_hops", None)
+                    entry.pop("original_question", None)
+                    completed.append(dict(hash=hop_hash, result=result))
+                    if assignment:
+                        entry["outcome"] = result["reply"][:8000]
+                except HTTPException as exc:
+                    entry.update(
+                        status="失败",
+                        error=exc.detail, original_question=original, completed_hops=completed,
+                        error_code=getattr(exc, "error_code", "provider_error"),
+                        usage=getattr(exc, "usage", {}),
+                    )
+                    raise
+            entry.pop("hop_result", None)
+            return result
 
         try:
             result = coordinate(question, prompt, allowed, invoke)
@@ -804,6 +821,12 @@ def model_router(engine, transport=None, secret_store=None, operations=None, act
                 created=time.time_ns() // 1_000_000,
             )
             with engine.begin() as db:
+                lock_record(db, item, question.revision)
+                prior = db.scalar(select(messages.c.payload).where(messages.c.id == question.id))
+                if prior:
+                    if prior["fingerprint"] != fingerprint:
+                        raise HTTPException(409, "消息编号冲突。")
+                    return prior
                 db.execute(
                     messages.insert().values(id=question.id, item=item, payload=record)
                 )
@@ -847,7 +870,7 @@ def model_router(engine, transport=None, secret_store=None, operations=None, act
 
     from .studio import router as studio_router
 
-    router.include_router(studio_router(engine, model_access, active_jobs))
+    router.include_router(studio_router(engine, model_access))
     router.include_router(loop_router(engine, model_access))
     if operations is not None:
         operations.update({"agent.message": send, "agent.delegate": send})

@@ -13,12 +13,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, Response
 from pydantic import Field, model_validator
-from sqlalchemy import Column, Integer, String, select
+from sqlalchemy import BigInteger, Table, Column, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 
 from .datasets import MAX_BYTES
 from .policy import Strict
-from .store import ROOT, digest, table
+from .store import ROOT, digest, meta as metadata, table
 
 
 items = table("research_items", Column("revision", Integer, nullable=False))
@@ -52,6 +52,18 @@ amendments = table(
     Column("item", String(64), index=True),
     Column("revision", Integer, nullable=False),
     Column("state", String(16), nullable=False),
+)
+leases = Table(
+    "research_worker_leases", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("owner", String(32), nullable=False),
+    Column("expires", BigInteger, nullable=False),
+)
+cloud_runs = table(
+    "research_cloud_runs",
+    Column("item", String(64), index=True),
+    Column("active", String(64), nullable=True, unique=True),
+    Column("target", String(64), nullable=True, unique=True),
 )
 training_requests = table("research_training_requests")
 audit = table("research_audit", Column("item", String(64), index=True))
@@ -432,11 +444,10 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
     api = APIRouter(prefix="/api/research", dependencies=[Depends(authorize)])
     if operations is None:
         operations = {}
-    active_jobs = set()
-    api.include_router(governance_router(engine, active_jobs))
+    api.include_router(governance_router(engine))
     api.include_router(monitor_router(engine, operations))
-    api.include_router(job_router(engine, operations, active_jobs))
-    api.include_router(model_router(engine, transport, secret_store, operations, active_jobs))
+    api.include_router(job_router(engine, operations))
+    api.include_router(model_router(engine, transport, secret_store, operations))
 
     @api.get("/loop-examples/{name}")
     def example_run(name: str):
@@ -543,7 +554,7 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
                 raise HTTPException(404, "找不到这条记录")
             if state:
                 active_loop = db.scalar(select(loops.c.id).where(loops.c.active == item))
-                busy = any(c.get("status") == "调用中" for c in
+                busy = any(c.get("status") in ("调用中", "待核对") for c in
                            db.scalars(select(ledger.c.payload).where(ledger.c.item == item)))
                 running = db.scalar(
                     select(local_runs.c.id).where(local_runs.c.active == item)
@@ -552,7 +563,7 @@ def router(engine, guard, transport=None, secret_store=None, operations=None):
                     running
                     or busy
                     or active_loop
-                    or any(key[0] == item for key in active_jobs.copy())
+                    or db.scalar(select(cloud_runs.c.id).where(cloud_runs.c.active == item))
                 ):
                     raise HTTPException(409, "项目有运行中的任务，请等候结束或先取消。")
                 row.update(lifecycle=state, moved_at=time.time_ns() // 1_000_000)

@@ -142,3 +142,39 @@ def test_loop_checkpoint_mysql(engine, monkeypatch, tmp_path, isolated_execution
         path = base + "/vl" + other["id"]
         seq = c.get(path).json()["seq"]
         assert c.post(path + "/control", json=dict(action="cancel", seq=seq)).is_success
+
+
+def test_mysql_model_lease_and_settlement(engine):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi import HTTPException
+    from visionlab import quota
+    from visionlab.research import items, leases
+    from visionlab.store import meta
+
+    meta.create_all(engine)
+    item, call = uuid.uuid4().hex, uuid.uuid4().hex
+    entry = dict(id=call, message="job", role="main", status="调用中", limit_k=1, started=1)
+    with engine.begin() as db:
+        db.execute(items.insert().values(id=item, revision=1, payload=dict(id=item, revision=1)))
+        owner = quota.register(db, item, 1, entry, "test", "")
+    with engine.begin() as db:
+        assert owner.live(db) and not quota.pending_review(db, call, entry)
+        db.execute(leases.update().where(leases.c.id == owner.key).values(expires=0))
+    spec = quota.Reconciliation(
+        revision=1, call_revision=1, fingerprint=quota.fingerprint(item, 1, call, entry),
+        confirmed_stopped=True, reason="receipt", tokens=321,
+    )
+
+    def settle(_):
+        try:
+            with engine.begin() as db:
+                quota.reconcile(db, item, call, spec)
+                return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(settle, range(2))) == [200, 409]
+    with engine.begin() as db:
+        assert not owner.release(db)
+        assert quota.totals(db, item)["used"] == 321

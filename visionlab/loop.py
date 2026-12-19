@@ -14,9 +14,10 @@ from pydantic import Field
 
 from . import gce, loop_transport, tracker
 from .store import digest, ROOT
-from .quota import register
+from .leases import Lease
+from .quota import register, accounting
 from . import governance
-from .research import find, links, loops, ledger, get_execution_policy, require_gcp_enabled
+from .research import find, links, loops, get_execution_policy, require_gcp_enabled
 from .policy import Strict
 from .loop_contract import Mandate, decide_with_team, checked
 from .loop_policy import (
@@ -182,7 +183,15 @@ def example(name):
 def router(engine, model_access=None):
     api = APIRouter(prefix="/items/{item}/loops")
     lock = threading.RLock()
-    live = set()
+    worker = threading.local()
+
+    def live(job):
+        with engine.connect() as db:
+            return Lease("loop", job).live(db)
+
+    def guard(db):
+        if getattr(worker, "lease", None):
+            worker.lease.guard(db)
 
     def get(item, job):
         with engine.connect() as db:
@@ -193,7 +202,7 @@ def router(engine, model_access=None):
             raise HTTPException(404, "研究运行不存在")
         return r
 
-    def save(r):
+    def save(r, claim=None):
         old = r["seq"]
         r.update(seq=old + 1, updated=time.time())
         with engine.begin() as db:
@@ -206,6 +215,9 @@ def router(engine, model_access=None):
                     active=None if r["status"] in TERMINAL else r["item"],
                 )
             )
+            guard(db)
+            if claim:
+                claim.acquire(db)
             if not change.rowcount:
                 raise HTTPException(409, "研究进度已更新，请刷新")
 
@@ -249,7 +261,7 @@ def router(engine, model_access=None):
     def settle_idle(r):
         # These states cannot have an outstanding chargeable request.
         with lock:
-            if r["status"] in {"paused", "waiting", "blocked"} and r["id"] not in live:
+            if r["status"] in {"paused", "waiting", "blocked"} and not live(r["id"]):
                 if boundary(r):
                     save(r)
         return r
@@ -285,6 +297,7 @@ def router(engine, model_access=None):
         entry = dict(
             role=role,
             message=r["id"],
+            intent_hash=digest(["loop", r["item"], role, prompt, system]),
             skill="loop@" + VERSION,
             status="调用中",
             started=time.time_ns() // 1000000,
@@ -297,37 +310,33 @@ def router(engine, model_access=None):
         )
         entry.update(id=call_id, limit_k=model_access.role_limit(role))
         with engine.begin() as db:
-            register(db, r["item"], spec["revision"], entry, prompt, system)
-        start = time.monotonic()
-        try:
-            answer = model_access(spec["route"], prompt, system, role, limit_k=entry["limit_k"])
-            entry.update(
-                model=answer["model"],
-                usage=answer["usage"],
-                connection=answer["connection"],
-            )
-            parsed = parse(answer["reply"])
-            if isinstance(parsed, dict):
-                outcome_text = parsed["reason"]
-            elif isinstance(parsed, str):
-                outcome_text = parsed
-            else:
-                outcome_text = "委派 " + ", ".join(t.stage for t in parsed.tasks)
-            entry.update(status="完成", outcome=outcome_text)
-            return parsed
-        except Exception as exc:
-            entry.update(
-                status="失败",
-                error="计划无效或模型连接不可用",
-                usage=getattr(exc, "usage", entry["usage"]),
-            )
-            raise
-        finally:
-            entry["duration"] = round(1000 * (time.monotonic() - start))
-            with engine.begin() as db:
-                db.execute(
-                    ledger.update().where(ledger.c.id == call_id).values(payload=entry)
+            lease = register(db, r["item"], spec["revision"], entry, prompt, system)
+            guard(db)
+        with accounting(engine, lease, entry):
+            try:
+                answer = model_access(spec["route"], prompt, system, role, limit_k=entry["limit_k"])
+                entry.update(
+                    model=answer["model"],
+                    usage=answer["usage"],
+                    connection=answer["connection"],
                 )
+                parsed = parse(answer["reply"])
+                if isinstance(parsed, dict):
+                    outcome_text = parsed["reason"]
+                elif isinstance(parsed, str):
+                    outcome_text = parsed
+                else:
+                    outcome_text = "委派 " + ", ".join(t.stage for t in parsed.tasks)
+                entry.update(status="完成", outcome=outcome_text)
+                return parsed
+            except Exception as exc:
+                entry.update(
+                    status="失败",
+                    error_code=getattr(exc, "error_code", "invalid_plan"),
+                    error="计划无效或模型连接不可用",
+                    usage=getattr(exc, "usage", entry["usage"]),
+                )
+                raise
 
     def record_event(job, title, **details):
         # Main checkpoint and remote receipt are authoritative even if the optional view fails.
@@ -469,6 +478,7 @@ def router(engine, model_access=None):
                     require_gcp_enabled(engine)
                     with engine.connect() as db:
                         governance.require_execution(db, item, r["spec"]["revision"])
+                        guard(db)
                     raw = loop_transport.perform(r)
                 except Exception as exc:
                     with lock:
@@ -541,17 +551,23 @@ def router(engine, model_access=None):
                         message="流程中断，保留检查点。请检查工作台与云端记录。",
                     )
                     save(r)
-        finally:
-            with lock:
-                live.discard(job)
 
-    def schedule(item, job, bg):
-        live.add(job)
-        bg.add_task(drive, item, job)
+    def run_worker(item, job, claim):
+        worker.lease = claim
+        try:
+            with claim.heartbeat(engine):
+                drive(item, job)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+        finally:
+            del worker.lease
+            with engine.begin() as db:
+                claim.release(db)
 
     def view(r):
         settle_idle(r)
-        response = dict(r, live=r["id"] in live)
+        response = dict(r, live=live(r["id"]))
         if not response["live"] and r["status"] in (
             "planning",
             "running",
@@ -637,6 +653,8 @@ def router(engine, model_access=None):
                             id=job, item=item, active=item, seq=0, payload=r
                         )
                     )
+                    claim = Lease("loop", job)
+                    claim.acquire(db)
                     key = digest([item, spec.revision])
                     db.execute(links.delete().where(links.c.id == key))
                     db.execute(
@@ -646,7 +664,7 @@ def router(engine, model_access=None):
                     )
             except IntegrityError:
                 raise HTTPException(409, "已有未结束的委托，请先恢复或取消。") from None
-            schedule(item, job, background)
+            background.add_task(run_worker, item, job, claim)
             return view(r)
 
     @api.get("")
@@ -692,7 +710,7 @@ def router(engine, model_access=None):
                 require_gcp_enabled(engine)
                 with engine.connect() as db:
                     governance.require_execution(db, item, r["spec"]["revision"])
-            if job in live:
+            if live(job):
                 if a not in ("pause", "cancel") or r["intent"] == "cancel":
                     raise HTTPException(409, "正在运行，请等待当前动作完成")
                 r.update(
@@ -722,7 +740,7 @@ def router(engine, model_access=None):
                 boundary(r)
                 save(r)
                 return view(r)
-            r.update(intent="", approved=a == "approve", collect_only=a == "recover")
+            r.update(intent="", approved=a == "approve", collect_only=a == "recover" or r.get("collect_only", False))
             if a == "rules":
                 r["planner"] = "rules"
             if boundary(r, a == "recover"):
@@ -731,8 +749,9 @@ def router(engine, model_access=None):
             r.update(
                 status="running" if a == "recover" else "planning", message="继续研究"
             )
-            save(r)
-            schedule(item, job, background)
+            claim = Lease("loop", job)
+            save(r, claim)
+            background.add_task(run_worker, item, job, claim)
             return view(r)
 
     return api

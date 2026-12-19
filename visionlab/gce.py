@@ -386,7 +386,7 @@ def fetch_outputs(vm, flags, bundle, zxing, optimize):
 
 
 def remote_run(vm, zone, bundle, *, minutes=30, trace=None, zxing=False,
-               optimize=False, collect=False):
+               optimize=False, collect=False, before_send=None):
     if type(minutes) != int or not 1 <= minutes <= 180:
         raise ValueError("云端作业时长需为 1 到 180 分钟")
     validate_target(vm, zone)
@@ -405,6 +405,8 @@ def remote_run(vm, zone, bundle, *, minutes=30, trace=None, zxing=False,
         trace("已核对云端实例", detail=f"{vm} · {zone} · {device} · {remote}")
     packet = Path(shutil.make_archive(str(bundle), "tar", bundle.parent, remote))
     try:
+        if before_send:
+            before_send()
         gcloud("scp", str(packet), f"{vm}:{remote}.tar", *flags)
     finally:
         packet.unlink(missing_ok=True)
@@ -428,6 +430,8 @@ def remote_run(vm, zone, bundle, *, minutes=30, trace=None, zxing=False,
         f"nohup bash -c {shlex.quote(worker)} </dev/null >job.log 2>&1 & "
         'pid=$!; tail --pid="$pid" -n +1 -f job.log; wait "$pid"'
     )
+    if before_send:
+        before_send()
     gcloud("ssh", vm, "--command", launch, *flags, **({"stream": observe} if trace else {}))
     if trace:
         trace("远端命令结束", minutes=round((time.monotonic() - started) / 60, 2),
@@ -462,7 +466,9 @@ def command(args):
         return quota_status()
     if collect and (args.zxing or args.optimize or not re.fullmatch("vl[0-9a-f]{32}", collect)):
         raise ValueError("请仅指定 --collect 和原作业编号")
-    job = collect or "vl" + uuid.uuid4().hex
+    job = collect or getattr(args, "reserved_job", None) or "vl" + uuid.uuid4().hex
+    if not re.fullmatch("vl[0-9a-f]{32}", job):
+        raise ValueError("作业编号无效")
     out = ROOT / "artifacts" / "industrial" / job
     bundle = out / job
     ticket = out / "cloud.json"
@@ -500,7 +506,7 @@ def command(args):
               limit=cfg["minutes"], minutes=0)
         remote_run(cfg["vm"], cfg["zone"], bundle, minutes=cfg["minutes"],
                    trace=trace, zxing=cfg["zxing"], optimize=cfg["optimize"],
-                   collect=bool(collect))
+                   collect=bool(collect), before_send=getattr(args, "before_send", None))
         for kind in kinds(cfg["zxing"]):
             archive = out / f"{kind}_dev.zip"
             publish(run, archive)
