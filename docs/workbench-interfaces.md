@@ -149,3 +149,20 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 开发结果先按指标方向归一化，越低越好时使用基线减候选。达到 gain 且不触发约束才可复验。否则优先选择 targets 命中未达标约束的候选，再按 responds_to 匹配 regression（退步或约束越界）或 shortfall（增益不足），同级按声明顺序。默认 general。选择依据仅使用开发阶段已完成的回执，解析日志时复核顺序和冻结配置。
 
 运行记录含 contract.design、轮次 prediction_met、整次 stop_reason 和 conclusion。confirmed 表示冻结候选达到预测，falsified 表示全体开发候选均被否决或冻结候选未通过复验。两者由阶段和结论区分。trial_limit 表示预算不足以检验剩余候选。time_limit、insufficient_evidence 分别标记作业超时与其他中断，baseline_gap 和 human_override 保留原含义。仅在开发阶段结束的记录没有复验 outcome。导入日志仍标为用户导入，设计和约束必须与项目版本一致。
+
+<a id="discovery-049"></a>
+## v0.4.9 开放假设与数值实验
+
+以下接口以 `/api/research/items/{id}` 为前缀，使用原工作台会话头。已有计划、修订、执行和旧任务接口保留。
+
+1. `POST /studio/hypotheses` 传当前 revision、检索所得 packet、主模型 route、limit_k（1～32）和 mode。ideas 只提出思路，builtin 使用 [像素重建适配器](../validation/restoration.py)，custom 需要 source 脚本文本。后两种可传 gain（正数）、trials（1～5）、minutes（1～60），默认分别为 0.01、2、2，受本机策略限制。实际开发上限取申请值与候选数的较小值。
+2. 默认只返回 system、prompt、adapter_sha256 和 fingerprint。预览会读取脚本声明，不执行脚本。确认请求时重传原参数并附 `share=true` 和 fingerprint。仅发送预览内容。输入含疑似凭据、脚本不合规或证据缺失返回 422。指纹变化、过期版本或预算不足返回 409。相同请求成功后重复获取原记录，单改额度不会触发重发。超时待核对，无自动重试。
+3. `GET /studio?revision=N` 增加 hypothesis 数组。每条含 id、packet、revision、model、usage 和三种结果之一。pause 为补证条件，ideas 为带引用的假设、干预、预测和反证，design 为可申请审批的结构化实验。可执行模式可附 idea_id，要求同一证据包、相同反例且保留选用机制原文。若不足两项可执行机制，模型应请求补证。
+4. trace 列表中 can_pivot 为真时可以传对应 trace ID。服务端重解析同版真实本机日志，只接纳开发阶段全部被证伪且未开启封存的设计。每项引用至少一个 S 片段，有反例时还须引用 D 编号。传输内容包括声明指标的开发基线、候选实测、差值和违约指标，不附原日志、清单或逐样本预测。只对该回执排除相同参数值和规范化后完全相同的机制。
+5. `POST /amendments/hypotheses` 传 revision、evidence_id（服务端返回的设计记录 id）、reason。服务端取回设计并补充缺失的数据和环境字段，返回待审提案。原 budget-decision、decision、run-local 和复验审批流程不变。内置示例使用 `validation/restoration.py`。
+
+### CAPABILITIES 声明
+
+沿用 DESIGN 的 data、split、baseline、metric、direction、unit、config 和可选 guards、supports_seeds、device。用 domains 代替 factors，每个可调数值参数给出 lower、upper、step 和 meaning。步长从下限起算，必须覆盖基线。声明不含候选值列表或预写机制。setup 返回原始基线、可为空的候选列表和开发、封存分区名。evaluate 只接收签发后由服务端生成的配置。脚本和依赖仍由研究者审阅。
+
+design.discovery 记录证据包、可选开放假设和反例、模型以及逐候选预测。每个预测包含引用、排序依据、混杂控制和不低于任务门槛的改善量。低于该项预测或违反任一约束即否决。回归回执可用 Evidence 的 estimates、targets 与 ids 一一配对，提供 rmse 及可选 mae 和 bias（估计减目标的均值）。复算结果 regression_recomputed 仅说明回执内部一致。

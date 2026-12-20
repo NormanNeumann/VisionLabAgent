@@ -18,7 +18,8 @@ import httpx
 
 from . import grounding, pipeline, local_worker, governance, holdout, probes, label_check
 from .leases import Lease
-from .design import EXAMPLE
+from . import discovery
+from .design import Design, EXAMPLE
 from .assistant import (
     RECOMMENDED_LIMITS_K,
     RetryConfirmation,
@@ -279,7 +280,8 @@ def router(engine, model_access):
             if c.get("design") or (local and charter.get("design")):
                 from .acceptance import compile_rules
                 contract = pipeline.Contract.model_validate(c)
-                if (c.get("design") != charter.get("design") or
+                signed = Design.model_validate(charter["design"]) if charter.get("design") else None
+                if (contract.design != signed or
                         compile_rules(charter["rules"], contract) != contract.checks):
                     raise HTTPException(409, "日志的实验设计或验收约束与已签发版本不符。")
             prev = read(db, item, revision, key)
@@ -295,6 +297,9 @@ def router(engine, model_access):
                 created=time.time(),
                 run=trace["run"], origin=origin,
                 status=trace["status"],
+                can_pivot=bool(origin == "本机运行" and c.get("design")
+                               and trace["stop_reason"] == "falsified" and not trace["outcome"]
+                               and not c.get("human_override")),
                 seq=trace["seq"],
                 text=norm,
             )
@@ -341,6 +346,118 @@ def router(engine, model_access):
             with engine.connect() as db:
                 return read(db, item, spec.revision, key)
         return record
+
+    @api.post("/hypotheses")
+    def hypotheses(item: str, spec: discovery.Request):
+        revision = spec.revision
+        with engine.connect() as db:
+            row = study(db, item, revision)
+            context = read(db, item, revision, spec.packet)
+            trace = read(db, item, revision, spec.trace) if spec.trace else None
+            ideas = read(db, item, revision, spec.idea_id) if spec.idea_id else None
+        try:
+            prompt, sha = discovery.prepare(
+                spec, row, context, trace, get_execution_policy(engine), ideas
+            )
+        except ValidationError:
+            raise HTTPException(422, "请检查适配器、量纲和证据格式") from None
+        except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)[:300]) from None
+        key = digest(
+            [
+                "hypotheses-v1",
+                item,
+                revision,
+                spec.packet,
+                spec.trace,
+                spec.route,
+                sha,
+                spec.mode,
+                spec.idea_id,
+                prompt,
+            ]
+        )
+        fingerprint = digest([key, row, discovery.SYSTEM, spec.limit_k])
+        if not spec.share:
+            return dict(
+                prompt=prompt,
+                system=discovery.SYSTEM,
+                fingerprint=fingerprint,
+                adapter_sha256=sha,
+            )
+        if spec.fingerprint != fingerprint:
+            raise HTTPException(409, "未预览或授权范围已变化，请重新核对")
+        with engine.connect() as db:
+            if existing := read(db, item, revision, key):
+                return existing
+        model_access(spec.route, None, None)
+        entry = dict(
+            id=key,
+            message=key,
+            role="main",
+            skill="hypotheses@0.4.9",
+            packet=spec.packet,
+            status="调用中",
+            started=time.time_ns() // 1000000,
+            reason="提出竞争假设与最小对照",
+            model="main",
+            usage={},
+            input_hash=digest(prompt),
+            intent_hash=digest(["hypotheses", item, prompt]),
+            limit_k=spec.limit_k,
+            operation="hypotheses",
+        )
+        try:
+            with engine.begin() as db:
+                lease = register(db, item, revision, entry, prompt, discovery.SYSTEM)
+        except IntegrityError:
+            raise HTTPException(409, "请求已登记，请先核对账本，未再次发送") from None
+        with accounting(engine, lease, entry) as settle:
+            try:
+                response = model_access(
+                    spec.route, prompt, discovery.SYSTEM, limit_k=spec.limit_k
+                )
+            except HTTPException as exc:
+                entry.update(
+                    status="失败",
+                    usage=getattr(exc, "usage", {}) or {},
+                    error=str(exc.detail),
+                    error_code=getattr(exc, "error_code", "provider_error"),
+                )
+                raise
+            entry.update(
+                model=response["model"],
+                usage=response["usage"],
+                connection=response["connection"],
+            )
+            try:
+                result = discovery.compile_answer(
+                    response["reply"], spec, prompt, sha, entry["model"]
+                )
+            except (ValueError, TypeError, RecursionError, OverflowError):
+                msg = "假设格式、证据引用、预测或参数范围不合规，未创建实验。请核对账本和资料。"
+                entry.update(status="失败", error=msg, error_code="hypothesis_invalid")
+                raise HTTPException(422, msg) from None
+            record = dict(
+                id=key,
+                revision=revision,
+                packet=spec.packet,
+                trace=spec.trace,
+                model=entry["model"],
+                created=time.time(),
+                usage=entry["usage"],
+                snapshot=digest(row),
+                **result,
+            )
+            with engine.begin() as db:
+                study(db, item, revision)
+                add(db, item, revision, key, "hypothesis", record)
+                entry.update(
+                    status="完成",
+                    outcome="等待补证" if "pause" in result else "待研究者核对",
+                )
+                settle(db)
+            return record
 
     @api.post("/plan")
     def plan(item: str, spec: PlanRequest):
@@ -510,7 +627,7 @@ def router(engine, model_access):
                     a.c.item == item, a.c.revision == revision
                 )
             )
-            data = {"context": [], "plan": [], "trace": []}
+            data = {"context": [], "plan": [], "trace": [], "hypothesis": []}
             for k, r in rows:
                 if k not in data:
                     continue
@@ -520,6 +637,7 @@ def router(engine, model_access):
                         if parsed["contract"]["simulated"]:
                             r = dict(r, origin="模拟示例", status=parsed["status"])
                     r = {**{i: r[i] for i in ("id", "created", "run", "status", "seq")},
+                         "can_pivot": r.get("can_pivot", False),
                          "origin": r.get("origin", "历史记录，来源未核实")}
                 data[k].append(r)
             ledger_rows = list(
@@ -766,13 +884,13 @@ def router(engine, model_access):
         raw_path = spec.adapter.strip()
         candidate_path = (
             (ROOT / raw_path).resolve()
-            if raw_path in ("validation/digits.py", EXAMPLE)
+            if raw_path in ("validation/digits.py", EXAMPLE, discovery.EXAMPLE)
             else Path(raw_path).expanduser().resolve()
         )
         if not candidate_path.is_file() or candidate_path.suffix != ".py":
             raise HTTPException(422, "请提供本机已存在且经你审阅的 Python 适配器脚本（.py）。")
         design = charter.get("design")
-        if not design and candidate_path == (ROOT / EXAMPLE).resolve():
+        if not design and candidate_path in {(ROOT / p).resolve() for p in (EXAMPLE, discovery.EXAMPLE)}:
             raise HTTPException(409, "请先在任务书审查中生成并批准实验设计。")
         if design and ((spec.max_trials or 0)>design["trials"] or (spec.minutes or 0)>design["minutes"]):
             raise HTTPException(409, "超出已签发的实验设计预算。")

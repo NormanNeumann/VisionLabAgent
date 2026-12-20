@@ -203,7 +203,7 @@ def winner(c, results):
         if row.phase != "trial":
             continue
         diff = compare(base, row.metrics, c, results[0].evidence, row.evidence)
-        qualifies = c.design.passes(diff) if c.design else diff["comparable"]
+        qualifies = c.design.passes(diff, row.variant.key) if c.design else diff["comparable"]
         if qualifies:
             eligible.append((diff["cheaper"], diff["delta"], row))
     return max(eligible, key=lambda t: t[:2])[2].variant if eligible else None
@@ -245,7 +245,7 @@ def verdict(c, results):
         and (diff["better"] or diff["cheaper"])
     )
     if c.design and paired and ref_ok is not False:
-        accepted = c.design.passes(diff)
+        accepted = c.design.passes(diff, results[-1].variant.key)
         if not accepted and diff["safe"]:
             state = "封存增益未达到事前预测，保留基线"
     if c.human_override:
@@ -284,7 +284,7 @@ def development_stop(c, trials):
     if (
         not c.design
         or not trials
-        or any(c.design.passes(r["comparison"]) for r in trials)
+        or any(c.design.passes(r["comparison"], r["variant"]["key"]) for r in trials)
     ):
         return None
     if len(trials) == len(c.design.space.factors):
@@ -455,7 +455,7 @@ def inspect(events):
                 ),
             )
             if c.design and e.phase in ("trial", "verify_trial"):
-                rounds[-1]["prediction_met"] = c.design.passes(rounds[-1]["comparison"])
+                rounds[-1]["prediction_met"] = c.design.passes(rounds[-1]["comparison"], active.variant.key)
                 if e.phase == "trial":
                     trials.append(rounds[-1])
             results.append(e.model_copy(update={"variant": active.variant}))
@@ -660,7 +660,7 @@ def drive(
             )
             if contract.design:
                 trials.append(dict(variant=frozen.model_dump(), comparison=diff))
-                if contract.design.passes(diff):
+                if contract.design.passes(diff, frozen.key):
                     break
                 continue
             missed = {x["metric"] for x in diff["violations"]}
@@ -754,6 +754,8 @@ def report(trace, packet=None):
     if c.get("manifest"):
         out.append("已检查登记的分区 ID 与评测回执。训练访问由适配器负责。")
     for r in trace["rounds"]:
+        if r.get("evidence", {}).get("regression_recomputed"):
+            out.append(f"{r['phase']} · 已按 {r['evidence']['samples']} 条回执估计与目标复算 RMSE，未核对外部真值。")
         if r.get("evidence", {}).get("accuracy_recomputed"):
             out.append(
                 f"{r['phase']} · 已按 {r['evidence']['samples']} 条预测和标签复算准确率，数据来源仍须核实。"
@@ -776,6 +778,13 @@ def report(trace, packet=None):
                 f"开发上限 {c['max_trials']} 轮 · 总时限 {plan.minutes} 分钟",
             ]
         )
+        if plan.discovery:
+            origin = plan.discovery
+            out.append(f"假设来源 · {safe(origin.model)} · 资料 {origin.packet} · 开发反例 {origin.trace or '无'}")
+            if origin.idea_id:
+                out.append("开放假设记录 · " + origin.idea_id)
+            for i, p in enumerate(origin.predictions, 1):
+                out.append(f"- h{i} · {', '.join(p.evidence)} · {safe(p.rationale)} · 混杂控制 {safe(p.confound)}")
         for v in plan.variants()[1]:
             out.append(
                 f"- {v.key} · {safe(v.hypothesis)}。反证条件为{safe(v.reject_if)}"

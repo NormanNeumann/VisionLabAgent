@@ -1,5 +1,6 @@
 """Exercise the real workbench in Chromium against a disposable local database."""
 
+import json
 import os
 import socket
 import tempfile
@@ -257,6 +258,61 @@ def check(page, url):
     expect(page.get_by_text("出现退步，转向 h3", exact=False).first).to_be_visible()
     expect(page.get_by_text("独立分区达到事前预测", exact=False).last).to_be_visible()
     print("PASS: Wine design, budget, issue, reload, pivot and frozen evaluation")
+    token = page.locator('meta[name="visionlab-session"]').get_attribute("data-token")
+    model = page.request.post(
+        url + "api/research/models",
+        headers={
+            "X-VisionLab": token,
+            "X-Model-Key": "mock-local-only",
+        },
+        data=dict(
+            name="mock",
+            protocol="chat",
+            url="https://example.invalid/v1/chat/completions",
+            model="mock",
+            storage="session",
+        ),
+    )
+    assert model.ok, model.text()
+    page.reload()
+    projects.click()
+    page.locator('[data-panel="projects"] [data-start]').click()
+    question.fill("如何降低 Digits 遮挡像素的重建误差？")
+    page.locator('#brief-form [name="name"]').fill("像素重建")
+    page.locator('#brief-form [name="token_budget_k"]').fill("60")
+    page.locator("#save-brief").click()
+    expect(current).to_have_text("如何降低 Digits 遮挡像素的重建误差？")
+    page.get_by_label("选择项目文本").set_input_files(
+        dict(
+            name="README.md",
+            mimeType="text/plain",
+            buffer=b"Digits pixel reconstruction data and evaluation",
+        )
+    )
+    page.get_by_role("button", name="检索项目证据").click()
+    page.get_by_text("提出新假设与实验设计", exact=True).click()
+    page.get_by_label("假设设计模式").select_option("builtin")
+    preview = page.get_by_role("button", name="预览假设生成请求")
+    preview.click()
+    send = page.get_by_role("button", name="生成竞争假设")
+    expect(send).to_be_disabled()
+    page.get_by_label("主指标最小改善量").fill("0.1")
+    expect(send).to_have_count(0)
+    preview.click()
+    page.get_by_label("允许向 mock / mock（example.invalid）发送上述内容一次").check()
+    send.click()
+    expect(page.get_by_text("待核对的竞争假设", exact=True)).to_be_visible()
+    page.reload()
+    page.get_by_label("假设审阅依据").fill("核对基线和两个单因素干预")
+    page.get_by_role("button", name="提交假设与实验预算审批").click()
+    expect(page.get_by_label("预算审批理由")).to_be_visible()
+    changes = page.locator(".charter-card dd")
+    expect(changes.filter(has_text="灰度先验")).to_be_visible()
+    expect(changes.filter(has_text="Digits 原始灰度图")).to_have_count(2)
+    expect(changes.filter(has_text="本机 CPU")).to_have_count(2)
+    print(
+        "PASS: hypothesis preview, consent reset, mocked model, reload and budget gate"
+    )
     assert not errors, errors
 
 
@@ -268,13 +324,44 @@ def main():
         from unittest.mock import patch
 
         # Never allow a browser regression to invoke cloud tools.
+        import httpx
         from visionlab import gce
+        from visionlab.api import create_app
+        from visionlab.credentials import Secrets
+
+        def mock_provider(request):
+            assert request.url.host == "example.invalid"
+            first = dict(
+                mechanism="灰度先验可降低噪声",
+                rationale="检验先验收缩",
+                confound="保持分区不变",
+                evidence=["S1"],
+                gain=0.15,
+                parameter="prior",
+                value=0.4,
+            )
+            second = dict(
+                first, mechanism="垂直邻域可纠偏", parameter="vertical", value=0.5
+            )
+            answer = json.dumps(dict(experiments=[first, second]))
+            return httpx.Response(
+                200,
+                json=dict(
+                    model="mock",
+                    usage=dict(total_tokens=100),
+                    choices=[dict(message=dict(content=answer))],
+                ),
+            )
 
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(
             uvicorn.Config(
-                "visionlab.api:create_app", factory=True, log_level="warning"
+                create_app(
+                    model_transport=httpx.MockTransport(mock_provider),
+                    secret_store=Secrets(None),
+                ),
+                log_level="warning",
             )
         )
         task = threading.Thread(

@@ -100,12 +100,21 @@ function designLines(plan) {
     s.data + ' · ' + s.split, '基线 · ' + s.baseline + ' · ' + JSON.stringify(s.config),
     '本机 CPU · 最多 ' + plan.trials + ' 轮开发 · 含审批共 ' + plan.minutes + ' 分钟',
     '预测与反证 · 同分区相对基线的 ' + target + '，未达到或违反任一约束即否决。',
+    ...(plan.discovery ? ['假设来源 · ' + plan.discovery.model + ' · 证据包 ' + plan.discovery.packet.slice(0,12) +
+      (plan.discovery.idea_id ? ' · 开放假设 ' + plan.discovery.idea_id.slice(0,12) : '') +
+      (plan.discovery.trace ? ' · 开发反例 ' + plan.discovery.trace.slice(0,12) : '')] : []),
     ...s.factors.map((f,i) => 'h' + (i+1) + ' · ' + f.mechanism + ' · ' + f.parameter +
       ' 从 ' + s.config[f.parameter] + ' 改为 ' + f.value + ' · ' + response[f.responds_to] +
-      (f.targets?.length ? ' · 优先处理 ' + f.targets.join('、') : '')),
+      (f.targets?.length ? ' · 优先处理 ' + f.targets.join('、') : '') +
+      (plan.discovery ? predictionLine(plan.discovery.predictions[i], s) : '')),
     '仅冻结首个达到预测的候选。开发阶段没有合格候选时，不开启封存集。',
     '适配器 SHA-256 · ' + plan.adapter_sha256
   ];
+}
+
+function predictionLine(p, s) {
+  return ' · ' + p.evidence.join('、') + ' · ' + p.rationale + ' · 控制混杂因素 · ' + p.confound +
+    ' · ' + s.metric + (s.direction === 'max' ? ' 提高' : ' 降低') + '不足 ' + p.gain + ' 即否决';
 }
 
 function designSummary(plan, title) {

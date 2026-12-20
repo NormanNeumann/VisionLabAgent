@@ -34,6 +34,8 @@ const studyEvidence = (() => {
       proof.scores.map(s => (s.phase === 'verify_base' ? '基线' : '候选') +
         '准确率 ' + (100*s.accuracy).toFixed(2) + '%，宏平均召回率 ' +
         (100*s.macro_recall).toFixed(2) + '%').join(' / ') + ' · ' + proof.scope;
+    if (trace.rounds.some(r => r.evidence?.regression_recomputed))
+      return '仅按回执中的估计与目标复算 RMSE，未核对外部真值';
     return trace.rounds.some(r => r.evidence?.accuracy_recomputed) ?
       '仅按回执中的预测与标签复算准确率，未核对外部标签' : '未独立复算';
   }

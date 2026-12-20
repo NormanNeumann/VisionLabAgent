@@ -111,6 +111,139 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     });
   }
 
+  function hypothesisPanel(ctx, cfg) {
+    const panel = el('details', '', 'design-review');
+    const records = state.hypotheses.filter(r => r.packet === ctx.id);
+    panel.append(el('summary', '提出新假设与实验设计' + (records.length ? ' · ' + records.length + ' 份记录' : '')));
+    panel.open = !!records.length;
+    const message = el('p', '', 'error');
+    message.setAttribute('role', 'alert');
+    for (const record of records) {
+      const card = el('section', '', 'design-summary');
+      card.append(el('small', record.model + ' · ' + fmtDate(record.created) + ' · 未经实验确认'));
+      if (record.pause) {
+        card.append(el('p', '等待补证 · ' + record.pause, 'v4-warn'),
+          el('small', '补充资料后重新检索并预览。系统不会自动重试。'));
+      }
+      for (const [i, idea] of (record.ideas || []).entries()) {
+        card.append(el('h3', '假设 ' + (i+1) + ' · ' + idea.mechanism),
+          el('p', idea.evidence.join('、') + ' · ' + idea.rationale),
+          el('p', '对照 · ' + idea.baseline + ' → ' + idea.intervention),
+          el('p', '预测 · ' + idea.prediction + ' · 反证 · ' + idea.reject_if),
+          el('p', '混杂控制 · ' + idea.confound + ' · 所需条件 · ' + idea.requires));
+      }
+      if (record.design) {
+        const reason = el('input', '');
+        reason.setAttribute('aria-label', '假设审阅依据');
+        reason.placeholder = '说明选择依据，确认数据分区、指标与脚本适合当前课题';
+        reason.maxLength = 500;
+        const submit = button('提交假设与实验预算审批', async () => {
+          if (!reason.value.trim()) { reason.focus(); return; }
+          submit.disabled = true;
+          try {
+            await researchAPI('/items/' + encodeURIComponent(item.id) + '/amendments/hypotheses',
+              {revision, evidence_id:record.id, reason:reason.value.trim()});
+            if (panel.isConnected) research.open(item.id);
+          } catch (e) { message.textContent = e.message; submit.disabled = false; }
+        }, 'primary');
+        card.append(designSummary(record.design, '待核对的竞争假设'), reason, submit);
+      }
+      panel.append(card);
+    }
+    panel.append(message);
+    if (!cfg || cfg.missing) {
+      panel.append(el('p', '请先配置主模型。已有建议仍可查看。'));
+      return panel;
+    }
+    const mode = select('假设设计模式'), file = el('input', '');
+    mode.append(new Option('开放探索 · 仅提出假设与实验思路', 'ideas'),
+      new Option('可执行设计 · Digits 遮挡像素重建（RMSE）', 'builtin'),
+      new Option('可执行设计 · 自定义 CAPABILITIES 适配器', 'custom'));
+    file.type = 'file'; file.accept = '.py'; file.hidden = true;
+    file.setAttribute('aria-label', '已审阅的能力声明脚本');
+    const trace = select('开发反例');
+    trace.append(new Option('不附加开发反例', ''));
+    for (const t of state.traces.filter(t => t.can_pivot)) {
+      trace.append(new Option('从开发反例转向 · ' + fmtDate(t.created) + ' · ' + t.id.slice(0,8), t.id));
+    }
+    trace.hidden = trace.options.length < 2;
+    const ideas = select('已有开放假设');
+    ideas.append(new Option('从资料直接设计新假设', ''));
+    for (const r of records.filter(r => r.ideas)) {
+      ideas.append(new Option('沿用开放假设 · ' + r.ideas[0].mechanism, r.id));
+    }
+    ideas.hidden = true;
+    const fields = el('div', '', 'design-fields'), preview = el('div', '');
+    fields.hidden = true;
+    function number(label, initial, max) {
+      const input = el('input', ''), wrap = el('label', label);
+      input.type = 'number'; input.required = true; input.value = String(initial);
+      input.min = max ? '1' : '0'; input.step = max ? '1' : 'any';
+      if (max) input.max = String(max);
+      wrap.append(input); fields.append(wrap);
+      return input;
+    }
+    const gain = number('主指标最小改善量', 0.05), trials = number('最多开发轮数', 2, 5);
+    const minutes = number('总时限（分钟）', 2, 60);
+    const limit = number('推理与输出上限（k tokens）', models.limitK('plan'), 32);
+    const quota = limit.parentElement;
+    let generation = 0;
+    const reset = () => { generation++; preview.replaceChildren(); message.textContent = ''; };
+    mode.onchange = () => {
+      reset(); fields.hidden = mode.value === 'ideas'; file.hidden = mode.value !== 'custom';
+      ideas.hidden = fields.hidden || ideas.options.length < 2;
+      gain.value = mode.value === 'custom' ? '' : '0.05';
+    };
+    for (const input of [file, gain, trials, minutes, limit, trace]) input.oninput = reset;
+    ideas.onchange = () => {
+      reset();
+      trace.value = records.find(r => r.id === ideas.value)?.trace || '';
+    };
+    trace.onchange = () => { reset(); ideas.value = ''; };
+    const prepare = button('预览假设生成请求', async () => {
+      reset();
+      const ticket = generation;
+      if (!limit.reportValidity()) return;
+      const body = {revision, route:cfg.route, packet:ctx.id, mode:mode.value, limit_k:limit.valueAsNumber};
+      if (trace.value) body.trace = trace.value;
+      if (!fields.hidden) {
+        for (const x of [gain, trials, minutes]) if (!x.reportValidity()) return;
+        if (!gain.valueAsNumber) { gain.focus(); return; }
+        if (ideas.value) body.idea_id = ideas.value;
+        Object.assign(body, {gain:gain.valueAsNumber, trials:trials.valueAsNumber, minutes:minutes.valueAsNumber});
+      }
+      prepare.disabled = true;
+      try {
+        if (!file.hidden) {
+          const f = file.files[0];
+          if (!f || f.size > 200000) throw Error('请选择不超过 200 KB 的已审阅脚本。');
+          body.source = await f.text();
+        }
+        const draft = await researchAPI(api + '/hypotheses', body);
+        if (ticket !== generation) return;
+        const [permission, consent] = check('允许向 ' + cfg.name + ' / ' + cfg.model + '（' + new URL(cfg.url).host +
+          '）发送上述内容一次，推理与输出最多 ' + body.limit_k + 'k tokens，可能产生费用。');
+        const send = button('生成竞争假设', async () => {
+          if (!consent.checked || ticket !== generation) return;
+          send.disabled = true; consent.disabled = true;
+          try {
+            await researchAPI(api + '/hypotheses', {...body, share:true, fingerprint:draft.fingerprint});
+            if (panel.isConnected) await refresh(ctx.id);
+          } catch (e) { message.textContent = e.message; }
+          finally { board.forceRefresh(); }
+        }, 'primary');
+        send.disabled = true;
+        consent.onchange = () => send.disabled = !consent.checked;
+        preview.append(el('h3', '核对模型指令和即将发送的数据'), el('pre', draft.system),
+          el('pre', JSON.stringify(JSON.parse(draft.prompt), null, 2)), permission, send);
+      } catch (e) { if (ticket === generation) message.textContent = e.message; }
+      finally { prepare.disabled = false; }
+    }, 'quiet');
+    panel.append(el('p', '开放探索可跨领域提出对照。可执行设计仅在可信脚本的数值范围内选择单因素改动。预览会在本机静态检查脚本。'),
+      mode, file, trace, ideas, fields, quota, prepare, preview);
+    return panel;
+  }
+
   function showPlan(id) {
     results.replaceChildren();
     const ctx = state.context = state.contexts.find(x => x.id === id);
@@ -211,6 +344,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
 
     if (!ctx.excerpts.length) return;
     const cfg = models.profile('main');
+    results.append(hypothesisPanel(ctx, cfg));
     if (!cfg || cfg.missing) {
       results.append(button('配置主模型后生成计划', () => navigate('settings'), 'quiet', 'settings'));
       return;
@@ -357,7 +491,9 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       if (item.design) {
         adapterSel.append(item.design.example
           ? new Option('已签发 · Wine 化学数据分类', 'validation/wine.py')
-          : new Option('已签发 · 填写同一已审阅脚本的路径', '__custom__'));
+          : item.design.discovery?.builtin
+            ? new Option('已签发 · Digits 像素重建', 'validation/restoration.py')
+            : new Option('已签发 · 填写同一已审阅脚本的路径', '__custom__'));
         macPane.append(el('p', '单因素对照 · ' + item.design.space.metric + ' · 最多 ' +
           item.design.trials + ' 轮 · ' + item.design.minutes + ' 分钟 · 脚本 ' + item.design.adapter_sha256.slice(0,12)));
       } else {
@@ -744,6 +880,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     const data = await researchAPI(api + '?revision=' + revision);
     state.contexts = data.context || [];
     state.plans = data.plan || [];
+    state.hypotheses = data.hypothesis || [];
     state.traces = data.trace || [];
     state.failedPlans = data.failed_plans || [];
     state.localJob = data.local_job || null;

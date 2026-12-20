@@ -34,6 +34,12 @@ class Proposal(Strict):
     changes: dict = Field(min_length=1, max_length=16)
 
 
+class HypothesisSubmission(Strict):
+    revision: int = Field(ge=1)
+    evidence_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
 class Decision(Strict):
     revision: int = Field(ge=1)
     action: Literal["approve", "reject"]
@@ -187,6 +193,17 @@ def amended(row, changes):
     return new, diff
 
 
+def design_changes(row, plan):
+    changes = {"design": plan.model_dump()}
+    for key, value in (
+        ("data", plan.space.data + " · " + plan.space.split),
+        ("environment", "本机 CPU"),
+    ):
+        if not row.get(key, "").strip():
+            changes[key] = value
+    return changes
+
+
 def create_proposal(db, item, row, spec, source, proof, actor="local_user"):
     new, diff = amended(row, spec.changes)
     key = uuid.uuid4().hex
@@ -293,6 +310,35 @@ def router(engine):
                 audit=sorted(events, key=lambda p: -p["at"]),
             )
 
+    @api.post("/hypotheses", status_code=201)
+    def submit_hypotheses(item: str, spec: HypothesisSubmission):
+        policy = get_execution_policy(engine)
+        with engine.begin() as db:
+            row = editable(db, item, spec.revision)
+            proof = db.scalar(
+                select(study_artifacts.c.payload).where(
+                    study_artifacts.c.item == item,
+                    study_artifacts.c.revision == spec.revision,
+                    study_artifacts.c.kind == "hypothesis",
+                    study_artifacts.c.id == spec.evidence_id,
+                )
+            )
+            if (
+                not proof
+                or not proof.get("design")
+                or proof["snapshot"] != digest(row)
+                or pending(db, item, spec.revision)
+            ):
+                raise HTTPException(409, "需要本版本可执行的设计，且不能有待审提案")
+            plan = design.Design.model_validate(proof["design"])
+            if (
+                plan.trials > policy["local_mac_max_trials"]
+                or plan.minutes > policy["local_mac_max_minutes"]
+            ):
+                raise HTTPException(409, "当前本机策略已不允许此设计")
+            request = Proposal(**spec.model_dump(), changes=design_changes(row, plan))
+            return create_proposal(db, item, row, request, "hypothesis", proof)
+
     @api.post("/design")
     def draft_design(item: str, spec: design.Draft):
         with engine.connect() as db:
@@ -307,13 +353,7 @@ def router(engine):
             ) from None
         except (ValueError, TypeError, RecursionError, OverflowError) as exc:
             raise HTTPException(422, str(exc)[:300]) from None
-        changes = {"design": plan.model_dump()}
-        for key, value in (
-            ("data", plan.space.data + " · " + plan.space.split),
-            ("environment", "本机 CPU"),
-        ):
-            if not row.get(key, "").strip():
-                changes[key] = value
+        changes = design_changes(row, plan)
         _, diff = amended(row, changes)
         signature = digest([row, diff])
         if not spec.fingerprint:

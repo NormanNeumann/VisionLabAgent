@@ -95,13 +95,17 @@ class Manifest(Strict):
             for i, values in enumerate(parts):
                 for j in range(i):
                     if matches := set(parts[j]).intersection(values):
-                        raise overlap(field, matches, labels[j], labels[i], self.model_dump())
+                        raise overlap(
+                            field, matches, labels[j], labels[i], self.model_dump()
+                        )
         return self
 
 
 class Evidence(Strict):
     seeds: dict[Label, Metrics] = Field(default_factory=dict, max_length=64)
     ids: Ids = Field(default_factory=list)
+    estimates: list[float] = Field(default_factory=list, max_length=20000)
+    targets: list[float] = Field(default_factory=list, max_length=20000)
     predictions: list[int] = Field(default_factory=list, max_length=20000)
     labels: list[int] = Field(default_factory=list, max_length=20000)
     weights_sha256: str = Field(default="", pattern=r"^([a-f0-9]{64})?$")
@@ -134,9 +138,37 @@ def validate_result(c, event, reference):
     if base and (
         ev.ids != base.ids
         or ev.labels != base.labels
+        or ev.targets != base.targets
         or ev.seeds.keys() != base.seeds.keys()
     ):
         raise ValueError("对照与候选的样本、标签或随机种子不一致")
+    if ev.targets or ev.estimates:
+        if (
+            ev.labels
+            or ev.predictions
+            or not ev.ids
+            or len(ev.targets) != len(ev.ids)
+            or len(ev.estimates) != len(ev.ids)
+            or "rmse" not in event.metrics
+        ):
+            raise ValueError("回归估计、目标和样本 ID 必须逐一对应")
+        errors = [x - y for x, y in zip(ev.estimates, ev.targets)]
+        if any(not math.isfinite(d * d) for d in errors):
+            raise ValueError("回归误差超出范围")
+        try:
+            metrics = dict(
+                rmse=math.sqrt(fmean(d * d for d in errors)),
+                mae=fmean(map(abs, errors)),
+                bias=fmean(errors),
+            )
+        except OverflowError:
+            raise ValueError("回归误差超出范围") from None
+        if any(
+            not close(event.metrics[k], v)
+            for k, v in metrics.items()
+            if k in event.metrics
+        ):
+            raise ValueError("回归指标与估计和目标复算不一致")
     if ev.labels or ev.predictions:
         if (
             not ev.ids
@@ -162,12 +194,17 @@ def validate_result(c, event, reference):
     return dict(
         samples=len(ev.ids),
         accuracy_recomputed=bool(ev.labels),
+        regression_recomputed=bool(ev.targets),
         config_sha256=digest(event.variant.model_dump()) if event.variant else "",
         weights_sha256=ev.weights_sha256,
         seeds=list(ev.seeds),
         sample_hash=digest(ev.ids) if ev.ids else "",
-        labels_sha256=digest(dict(zip(ev.ids, ev.labels))) if ev.labels else "",
-        predictions_sha256=digest(list(zip(ev.ids, ev.predictions))) if ev.predictions else "",
+        labels_sha256=digest(dict(zip(ev.ids, ev.labels or ev.targets)))
+        if ev.labels or ev.targets
+        else "",
+        predictions_sha256=digest(list(zip(ev.ids, ev.predictions or ev.estimates)))
+        if ev.predictions or ev.estimates
+        else "",
     )
 
 

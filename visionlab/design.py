@@ -25,7 +25,7 @@ class Factor(Strict):
     responds_to: Literal["regression", "shortfall", "general"] = "general"
 
 
-class Space(Strict):
+class Baseline(Strict):
     data: Text
     split: Text
     baseline: Text
@@ -33,10 +33,13 @@ class Space(Strict):
     direction: Literal["min", "max"]
     unit: Text
     config: dict[Name, Value] = Field(min_length=1, max_length=24)
-    factors: list[Factor] = Field(min_length=2, max_length=8)
     guards: list[Name] = Field(default_factory=list, max_length=12)
     supports_seeds: bool = False
     device: Literal["cpu", "gpu"] = "cpu"
+
+
+class Space(Baseline):
+    factors: list[Factor] = Field(min_length=2, max_length=8)
 
     @model_validator(mode="after")
     def controlled(self):
@@ -54,7 +57,24 @@ class Space(Strict):
         return self
 
 
+class Prediction(Strict):
+    evidence: list[Name] = Field(min_length=1, max_length=8)
+    rationale: Text
+    confound: Text
+    gain: float = Field(gt=0)
+
+
+class Discovery(Strict):
+    packet: str = Field(pattern="^[a-f0-9]{64}$")
+    trace: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    idea_id: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    model: Text
+    builtin: bool
+    predictions: list[Prediction] = Field(min_length=2, max_length=5)
+
+
 class Design(Strict):
+    discovery: Discovery | None = None
     space: Space
     adapter_sha256: str = Field(pattern="^[a-f0-9]{64}$")
     example: bool
@@ -64,6 +84,13 @@ class Design(Strict):
 
     @model_validator(mode="after")
     def limits(self):
+        if self.discovery:
+            predictions = self.discovery.predictions
+            if len(predictions) != len(self.space.factors) or any(
+                p.gain < self.gain or (self.space.metric == "accuracy" and p.gain > 1)
+                for p in predictions
+            ):
+                raise ValueError("每项假设都须有不低于研究门槛的有效预测")
         if self.trials > len(self.space.factors):
             raise ValueError("候选数少于申请的轮次")
         if self.space.metric == "accuracy" and self.gain > 1:
@@ -84,8 +111,9 @@ class Design(Strict):
         )
         variants = []
         verb = "提高" if s.direction == "max" else "降低"
-        prediction = f"{s.metric} 至少{verb} {self.gain:g}（{s.unit}）"
         for i, f in enumerate(s.factors, 1):
+            gain = self.threshold(f"h{i}")
+            prediction = f"{s.metric} 至少{verb} {gain:g}（{s.unit}）"
             change = f"{f.parameter} 从 {s.config[f.parameter]} 改为 {f.value}"
             variants.append(
                 Variant(
@@ -100,10 +128,16 @@ class Design(Strict):
             )
         return baseline, variants
 
-    def passes(self, comparison):
+    def threshold(self, key):
+        if self.discovery:
+            return self.discovery.predictions[int(key[1:]) - 1].gain
+        return self.gain
+
+    def passes(self, comparison, key=None):
+        gain = self.threshold(key)
         delta = comparison["delta"]
         return comparison["safe"] and (
-            delta >= self.gain or math.isclose(delta, self.gain, rel_tol=1e-12)
+            delta >= gain or math.isclose(delta, gain, rel_tol=1e-12)
         )
 
     def ranking(self, trials):
@@ -112,7 +146,10 @@ class Design(Strict):
         last = trials[-1]["comparison"] if trials else None
         trigger = None
         if last:
-            if self.passes(last) or len(done) >= self.trials:
+            if (
+                self.passes(last, trials[-1]["variant"]["key"])
+                or len(done) >= self.trials
+            ):
                 return []
             trigger = (
                 "regression" if last["delta"] < 0 or not last["safe"] else "shortfall"
@@ -164,32 +201,51 @@ class Draft(Strict):
 
 
 def compile_design(spec, row, policy):
-    from .preflight import inspect_source
+    raw = (ROOT / EXAMPLE).read_bytes() if spec.source is None else spec.source.encode()
+    space = declaration(raw, "DESIGN", Space)
+    check_space(space, raw, spec, row, policy)
+    return Design(
+        space=space,
+        example=spec.source is None,
+        adapter_sha256=hashlib.sha256(raw).hexdigest(),
+        gain=spec.gain,
+        trials=spec.trials,
+        minutes=spec.minutes,
+    )
+
+
+def declaration(raw, name, schema):
     from .grounding import SECRET
 
-    raw = (ROOT / EXAMPLE).read_bytes() if spec.source is None else spec.source.encode()
     source = raw.decode()
     if SECRET.search(source):
         raise ValueError("请先移除疑似凭据")
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        raise ValueError("脚本语法错误，无法读取 DESIGN 声明") from None
+        raise ValueError(f"脚本语法错误，无法读取 {name} 声明") from None
     declarations = [
         n.value
         for n in tree.body
         if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "DESIGN" for t in n.targets)
+        and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
     ]
     if len(declarations) != 1:
-        raise ValueError("请在适配器中提供一份 DESIGN 字面量声明")
+        raise ValueError(f"请在适配器中提供一份 {name} 字面量声明")
     try:
-        space = Space.model_validate(ast.literal_eval(declarations[0]))
+        return schema.model_validate(ast.literal_eval(declarations[0]))
     except (ValueError, TypeError) as exc:
+        if name != "DESIGN":
+            raise ValueError(f"{name} 须声明基线、指标和合法参数范围") from exc
         raise ValueError(
             "DESIGN 须声明基线、数据分区、主指标和至少两个有效单因素改动"
         ) from exc
-    inspection = inspect_source(source)
+
+
+def check_space(space, raw, spec, row, policy):
+    from .preflight import inspect_source
+
+    inspection = inspect_source(raw.decode())
     errors = inspection["issues"]
     if inspection["unresolved"]:
         errors.append("缺少顶层模块 " + "、".join(inspection["unresolved"]))
@@ -220,14 +276,6 @@ def compile_design(spec, row, policy):
             errors.append(f"{name} 优化方向冲突")
     if errors:
         raise ValueError("。".join(errors))
-    return Design(
-        space=space,
-        example=spec.source is None,
-        adapter_sha256=hashlib.sha256(raw).hexdigest(),
-        gain=spec.gain,
-        trials=spec.trials,
-        minutes=spec.minutes,
-    )
 
 
 def questions(row):
@@ -249,7 +297,13 @@ def questions(row):
         )
     if reproduction and not row.get("repo", "").strip():
         q["repo"] = "要复现哪个版本的原始实现和评测协议？"
-    if not any(r["direction"] != "observe" for r in row.get("rules", [])):
+    active = [r for r in row.get("rules", []) if r["direction"] != "observe"]
+    mixed = re.search(
+        r"同时|兼顾|前提下|且保持|且不|又要|without|while", question, re.I
+    )
+    if mixed and len(active) < 2:
+        q["rules"] = "优先改善哪个指标？其余指标允许退步多少，哪些必须满足绝对上下限？"
+    elif not active:
         if not row.get("criteria", "").strip() or not diagnostic:
             q["rules"] = (
                 "什么观察能排除一个可能的原因？"

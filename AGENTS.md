@@ -2,12 +2,31 @@
 
 VisionLab 是个人研究与工程实验工作台。研究者定义问题与验收条件，从可追溯的证据中选择实验方法。计算机视觉案例用于验证工作流，通用入口应能处理其他研究问题。
 
+## 当前交接 · v0.4.9 · 2026-12-20
+
+1. 开工先核对 `git status --short --branch`、`git log -5 --oneline` 和暂存区。保留工作区的其他改动、数据库、实验记录与未跟踪文件。同一文件包含不同任务时，按改动块核对提交。
+2. 以 [v0.4.9 开发日志](docs/development.md#p049)、[路线图第八节](docs/roadmap.md#review-042)和[最新验收表](docs/roadmap.md#p049)为准。A 表 44 项跟踪现有缺陷，B 表 40 项跟踪目标能力。共 P0 41 项、P1 38 项、P2 5 项。原编号和优先级保留，外部试用 20 项单独验收。
+3. 下一步先用两个陌生课题检验 B-01～B-06、B-08、B-09、B-35、B-36。记录证据能否支持各机制、预测能否区分候选、缺少工具时如何暂停，以及换证据后能否恢复。再补 B-26 的外部回归真值与跨轮反例追踪。
+4. **验收边界**　Wine 分类与 Digits 遮挡像素回归在本机真实计算。v0.4.9 的模型回复由模拟传输提供。尚未验证真实模型的假设质量、供应商账单或云端恢复。回执内部复算与外部真值核对分开记录。
+5. **不可绕过的授权**　付费模型、真实训练、云资源按用户授权范围执行。GCP 默认关闭。预览、单次发送、预算批准、签发修订、本机执行和封存复验分别校验。系统无法确认是否已计费或作业是否仍在运行时，先核对账本与执行权，不能自动重发。
+
+## 研究流程与代码入口
+
+| 环节 | 入口与回归测试 | 关键约束 |
+|---|---|---|
+| 证据和假设 | `visionlab/grounding.py`、`discovery.py`、`studio.py`，`tests/test_discovery.py` | [假设接口](docs/workbench-interfaces.md#discovery-049)先预览后授权。开放建议和补证请求不可执行。引用编号校验无法判断论证质量。 |
+| 设计和审批 | `design.py`、`governance.py`、`research.py`，`tests/test_design.py`、`test_charter.py` | 兼容 `DESIGN` 与 `CAPABILITIES`。仅静态读取声明。开放假设转成实验时核对同版证据、机制、参数范围、步长与脚本指纹。 |
+| 选型与复验 | `pipeline.py`、`acceptance.py`、`holdout.py`、`label_check.py`，`tests/test_holdout.py`、`test_label_check.py` | 仅开发集可选型。全部假设被否决且未开启封存时才可引用同版本机开发反例。超时、导入、模拟和复验结果不能作为自动转向依据。 |
+| 计费与恢复 | `quota.py`、`leases.py`、`local_worker.py`，`tests/test_p0.py`、`test_recovery.py` | 跨版本预算累计，同一请求防重。保留中断、驳回与人工覆写证据。执行权过期不代表远端已停。 |
+| 工作台 | `web/assets/fieldwork.js`、`charter.js`、`evidence.js`，`scripts/browser_check.py` | 修改授权内容须清空原确认。验证刷新后的证据、版本、审批和结果来源。 |
+
+快速回归用 `.venv/bin/python -m pytest -q -rs tests/test_discovery.py tests/test_design.py tests/test_recovery.py`。完整验证命令见下文。
+
 ## 接手与交付
 
-1. 先看 `git status --short --branch` 和近期提交，保留已有的工作区修改、数据库、实验记录和未跟踪文件。
-2. 阅读 [开发日志](docs/development.md) 顶部的最新章节，再看 [路线图](docs/roadmap.md) 第八节的 P0 编号、验收表与后续优先级。前六节保留了原排期，实际进度以最新验收记录为准。
-3. [产品设计大纲](docs/product-plan.md) 记录长期目标，[重构审查表](docs/product-refactor-audit.md) 记录遗留依赖与暂缓清理项。历史决策可回查 Playground 的「JD分析管理系统」（产品审查与优先级）和「检查进度并修复 P0」（v0.4.4–v0.4.5 实施与验收）。
-4. 每轮按原编号补回归测试，更新路线图的已验范围与缺口，在开发日志记录实现、验证命令和结果。用户操作或接口变化同步 README。区分本机实测、模拟、CI 和未验证项。
+1. [产品设计大纲](docs/product-plan.md) 记录长期目标，[重构审查表](docs/product-refactor-audit.md) 记录遗留依赖与暂缓清理项。历史决策可回查 Playground 的「JD分析管理系统」（产品审查与优先级）和「检查进度并修复 P0」（v0.4.4–v0.4.5 实施与验收）。
+2. 每轮按原编号补回归测试，更新路线图的已验范围与缺口，在开发日志记录实现、验证命令和结果。用户操作或接口变化同步 README 和 [接口文档](docs/workbench-interfaces.md)。区分本机实测、模拟、CI 和未验证项。
+3. 最新版本、验收边界、权限和下一步始终放在本文件前 200 行。详细历史放入开发日志。路线图前六节保留原排期，不能按日期推断任务已完成。
 
 ## 工程边界
 
@@ -23,4 +42,4 @@ VisionLab 是个人研究与工程实验工作台。研究者定义问题与验�
 - Python 用 `.venv/bin/python -m pytest -q -rs`。仅将 `VL_TEST_MYSQL` 指向独立测试库。
 - 前端用 `node --test tests/*.test.cjs` 和 `for file in web/assets/*.js; do node --check "$file" || break; done`。
 - 基准用 `.venv/bin/python -m scripts.benchmark`。安装 Playwright 和 Chromium 后用 `.venv/bin/python -m scripts.browser_check` 验证真实工作台。
-- 交付前运行 `git diff --check` 并复核文件清单。
+- 交付前运行 `git diff --check`。提交前另跑 `git diff --cached --check` 和 `git diff --cached --stat`，核对提交范围。
