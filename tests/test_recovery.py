@@ -509,3 +509,31 @@ def test_approved_training_request_cannot_be_reopened(tmp_path, monkeypatch):
     assert c.post(BASE + "/training/" + req["id"] + "/decision", json=vote).is_success
     assert c.post(BASE + "/run", json=spec).status_code == 409
     assert len(calls) == 1
+
+
+def test_completion_between_status_read_and_lease_check(tmp_path, monkeypatch):
+    """Polling must not turn an already committed result into an orphan."""
+    from visionlab.leases import Lease
+
+    c, engine = make_client(tmp_path)
+    assert c.post(API + "/studies", json=STUDY).is_success
+    job = dict(id="a" * 64, status="running", started=1)
+    lease = Lease("local", job["id"])
+    with engine.begin() as db:
+        lease.acquire(db)
+        db.execute(local_runs.insert().values(
+            id=job["id"], item=STUDY["id"], revision=1, active=STUDY["id"], payload=job
+        ))
+    live = Lease.live
+
+    def finish_before_check(self, db):
+        with engine.begin() as writer:
+            assert lease.release(writer)
+            writer.execute(local_runs.update().where(local_runs.c.id == job["id"]).values(
+                active=None, payload=dict(job, status="completed", trace_id="final")
+            ))
+        return live(self, db)
+
+    monkeypatch.setattr(Lease, "live", finish_before_check)
+    result = c.get(RUN + "/status?revision=1").json()
+    assert result["status"] == "completed" and result["trace_id"] == "final"

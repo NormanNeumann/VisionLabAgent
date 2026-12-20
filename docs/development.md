@@ -34,6 +34,10 @@
 - `node --test tests/*.test.cjs` 29 项通过，18 个脚本通过 `node --check`。`.venv/bin/python -m scripts.benchmark` 五项通过。`.venv/bin/python -m scripts.browser_check` 在临时安装的 Playwright 和 Chromium 上通过 15 条流程，包括条件冲突、切换条件后清空预览、仅保存选段和语义审查。
 - Skill 格式校验通过。模型与云端均使用模拟传输，执行流程使用可信本机案例。无真实付费调用、云端作业或不可信脚本执行。以上均为本机结果。
 
+### v0.4.10 推送后回归修复
+
+[首次 CI](https://github.com/NormanNeumann/VisionLabAgent/actions/runs/50620066901) 有一项失败。轮询读取运行中快照后，执行器可能在查询心跳前原子提交完成回执并释放执行权。此时旧实现会把已完成作业短暂显示为待核对。新增并发时序回归先复现误报，再在心跳缺失时重读同一作业的最终状态。真实中断仍须核对，不触发重跑。本机 `.venv/bin/python -m pytest -q tests/test_recovery.py tests/test_discovery.py` 35 项通过。
+
 <a id="p049"></a>
 ## v0.4.9 · 开放假设、实验设计与开发反例（2026-12-20）
 

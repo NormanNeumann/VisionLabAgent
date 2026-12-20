@@ -917,6 +917,11 @@ def router(engine, model_access):
 
     def run_view(db, job):
         if job["status"] == "running" and not Lease("local", job["id"]).live(db):
+            # SQLite may observe a completion committed between these two reads.
+            # Release and the terminal payload are written in one transaction.
+            current = db.scalar(select(local_runs.c.payload).where(local_runs.c.id == job["id"]))
+            if current and current["status"] != "running":
+                return current
             return dict(job, status="uncertain", error="原进程心跳中断，保留回执，未自动重跑。")
         return job
 
