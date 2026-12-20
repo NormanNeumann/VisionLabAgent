@@ -166,3 +166,25 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 沿用 DESIGN 的 data、split、baseline、metric、direction、unit、config 和可选 guards、supports_seeds、device。用 domains 代替 factors，每个可调数值参数给出 lower、upper、step 和 meaning。步长从下限起算，必须覆盖基线。声明不含候选值列表或预写机制。setup 返回原始基线、可为空的候选列表和开发、封存分区名。evaluate 只接收签发后由服务端生成的配置。脚本和依赖仍由研究者审阅。
 
 design.discovery 记录证据包、可选开放假设和反例、模型以及逐候选预测。每个预测包含引用、排序依据、混杂控制和不低于任务门槛的改善量。低于该项预测或违反任一约束即否决。回归回执可用 Evidence 的 estimates、targets 与 ids 一一配对，提供 rmse 及可选 mae 和 bias（估计减目标的均值）。复算结果 regression_recomputed 仅说明回执内部一致。
+
+<a id="review-0410"></a>
+## v0.4.10 联合审查、论文证据和研究 Skill
+
+以下路径以 `/api/research/items/{id}` 为前缀。沿用工作台会话头、当前研究版本和已有授权流程。
+
+### 本地审查与执行要求
+
+- `GET /amendments` 保留 questions，增加 assessment。status 取 clarify、blocked 或 ready。conflicts 列出 field、code 和 detail。ready 只表示本次检查没有发现缺口，仍须签发及运行授权。
+- `POST /amendments/review` 传 revision 与 requirements，返回候选 diff、assessment 和当前快照 evidence_id。此接口不提交或执行。用原 `POST /amendments` 提交相同要求、当前快照和理由，沿用两步审批。requirements 为 null 时申请解除。存在冲突可登记实际需求，但不能绕过后续本机校验。
+- requirements 含 metric、direction（min/max）、unit、gain（正数）、trials（1～8）、minutes（1～60），另有 device（cpu/gpu）、partition（ids/sources/batches）、isolation（trusted/sandbox）。设备默认 cpu，分区依据默认 ids，隔离默认 trusted。执行条件属于任务书，改变条件会使已签发设计失效。其他执行器不支持这些条件时拒绝启动。
+- 设计预览、提案、签发和本机启动分别检查相应约束。基线评测前校验清单字段与历史重叠。清单只能核对所声明的样本，无法限制适配器读取文件。未绑定 requirements 的旧任务继续兼容原协议。
+
+### 阅读与引用
+
+- `POST /studio/papers` 传 revision、title、reference、locator、excerpt。只保存选中的 6～2400 字原文与出处，按研究、版本和内容去重。reference 作为文本展示，不发起网络访问。资料为用户提供，未经出版方认证。
+- `GET /studio?revision=N` 增加 paper 数组。context 可带 review_questions，内含来源编号、追问和对实验的影响。只做有限的 Python 调用识别，不导入目标模块。
+- `POST /studio/hypotheses` 新增 review 模式。可用 review_fields 显式附加 data、environment、budget、scope、repo 中的字段。默认不发送这些文本。问题、验收说明、规则、已登记结构化条件、选定证据与本机审查结果会出现在预览中。模型只能返回最多五个 findings，含 field、kind、source、quote、question、impact。每条引文须为对应 S 或 P 原文的连续子串。结果可用作修订依据，不能直接签发。
+- 各模式可传 paper_ids 数组，按选择顺序生成 P1～P3。每个假设都必须关联项目片段 S。选择论文时还须引用 P，并用 paper_links 逐项给出 candidate、source、quote、limit。服务端校验编号、原文及对应关系。审批记录的 review_basis 保存指令版本、证据定位、相关引句与适用限制。沿用开放假设须匹配相同摘录及顺序。
+- 系统指令由 [内置研究 Skill](../skills/visionlab-research/SKILL.md) 的固定阶段文件组成。响应包含名称、版本、阶段和摘要，预览指纹绑定指令与输入。旧预览失效后需重新授权。复用现有预留、去重和失联核对机制。
+- 实验建议可附 interaction（first、second、reason），序号从 1 起且必须对应两个不同参数。服务器从原始基线生成 base、A、B、AB 四组配置供审阅。相同开发分区下的交互效应为 AB − A − B + base，符号需结合指标方向解释。组合项不进入签发的候选。
+- 转向时仍需当前 D 反例。只沿已签发设计中的 trace 反向追溯同研究、同脚本且版本递减的本机开发失败记录。previous_rejections 仅含版本、机制和参数改动。缺失或超长的链停止并要求复核。重复机制按忽略大小写和空白的文本比较，语义等价仍需人工核对。

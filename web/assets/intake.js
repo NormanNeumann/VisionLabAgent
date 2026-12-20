@@ -123,6 +123,11 @@ const intake = (() => {
     source.replaceChildren(new Option('当前任务书快照',''));
     const active = $('overview').querySelector('.v4')?.record;
     if (study && research.active()?.id === study.id) {
+      for (const record of active?.hypotheses || []) {
+        if (record.findings?.length && record.packet===active.context?.id) {
+          source.add(new Option('任务书审查建议 · '+record.id.slice(0,12),record.id));
+        }
+      }
       for (const [title, obj] of [['选中资料',active?.context],['选中计划',active?.plan],['选中运行',active?.trace]]) {
         if (obj && !obj.contract?.simulated) source.add(new Option(title+' · '+obj.id.slice(0,12),obj.id));
       }

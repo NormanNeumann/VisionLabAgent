@@ -2,9 +2,37 @@
 
 始记于 2026-12-09　｜　[早期设计 v0.2](design-v0.2.md) · [HTML 阅读版](design-v0.2.html) · [启动与复现](runbook.md)
 
-[最新进展 · v0.4.9](#p049)　｜　[v0.4.8](#p048)　｜　[v0.4.7](#p047)　｜　[v0.4.6](#p046)　｜　[v0.4.5](#p045)　｜　[v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
+[最新进展 · v0.4.10](#p0410)　｜　[v0.4.9](#p049)　｜　[v0.4.8](#p048)　｜　[v0.4.7](#p047)　｜　[v0.4.6](#p046)　｜　[v0.4.5](#p045)　｜　[v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
 
 本页按日期记录各阶段的设计思路、采用的方法、实际更新和验证结果。后续开发沿用这一记录方式。[产品立项](https://normanneumann.github.io/projects/visionlab/)介绍背景和功能展望，当前实施与验收依据见[产品设计流大纲](product-plan.md)。
+
+<a id="p0410"></a>
+## v0.4.10 · 共用任务书审查、论文摘录与跨轮反例（2026-12-20）
+
+基于 [v0.4.9](https://github.com/NormanNeumann/VisionLabAgent/commit/4c2fe5eb71db34f637e5100b8ae4a6fdb4b245a5)。[开源方案与隔离计划](roadmap.md#p0410) · [工作台协议](workbench-interfaces.md#review-0410) · [研究 Skill](../skills/visionlab-research/SKILL.md)
+
+### 更新日志
+
+- B-01～B-03 共用本地审查。未决问题用于澄清，显式冲突阻止不匹配的设计。新增可审阅的执行条件与可选模型复核，修订和解除仍走预算及任务书审批。执行前重查声明，基线评测前核对来源或批次字段。要求强隔离时拒绝在现有执行器运行。
+- B-04、B-05 新增论文文本阅读区，保存所选摘录和手工出处。按任务载入固定指令，预览绑定 Skill 指纹和摘录顺序。模型逐项引用论文原文并说明迁移限制。任务书审批记录可追溯选用的引文、片段和指令版本。
+- B-06～B-08 保留开发反馈重排。组合干预可生成四组消融建议，只有原本获批的单因素配置可执行。转向沿已签发的前序设计回查开发失败，拦截隔轮重新提出相同配置。未导入其他项目或使用封存成绩选型。
+
+### 两个陌生项目的只读检查
+
+通过 GitHub 读取公开 Python 文件，作为文本传入本机检索与审查预览。没有导入或运行上游代码，没有下载数据集、模型或权重。首次预览只问通用的开发与封存划分。增加有限的调用识别后，保留证据编号并生成下列针对性问题。
+
+| 公开文件与本次文件对象 | 本机检索命中 | 决策问题 |
+|---|---|---|
+| [scikit-learn 时间序列示例](https://github.com/scikit-learn/scikit-learn/blob/main/examples/applications/plot_time_series_lagged_features.py#L141-L154) · `a7c95808cc67dc710316bac1ff1a47e14afa0638` | 12 段中的 S1，141～154 行 | 已设置 gap=48，时间间隔能否覆盖预测跨度和标签可见时点？ |
+| [Sentence Transformers 检索示例](https://github.com/huggingface/sentence-transformers/blob/main/examples/sentence_transformer/training/quora_duplicate_questions/training_online_contrastive_loss.py#L123-L136) · `fa5a521b4e68a67630752ef80a77d88adcebf9d6` | 10 段中的 S2，123～136 行 | 是否按查询或近重复组切分，采用哪版相关性标注？ |
+
+本次以时间切分和检索分组为观察点，检查了片段定位和追问行为。未验证陌生项目完整执行、论文真伪或真实模型的创新性。检索片段中缺少完整调用、别名或动态构建时可能漏检。下一轮应使用未参与规则设计的课题做独立评估。
+
+### 验证记录
+
+- 独立副本从 v0.4.9 提取，仅加入本轮变更。临时 SQLite 和独立 MySQL 8.4 测试库，`VL_TEST_MYSQL` 只指向本机临时套接字。`.venv/bin/python -m pytest -q -rs --tb=short` 共 303 项通过，其中 `tests/test_review.py` 18 项。
+- `node --test tests/*.test.cjs` 29 项通过，18 个脚本通过 `node --check`。`.venv/bin/python -m scripts.benchmark` 五项通过。`.venv/bin/python -m scripts.browser_check` 在临时安装的 Playwright 和 Chromium 上通过 15 条流程，包括条件冲突、切换条件后清空预览、仅保存选段和语义审查。
+- Skill 格式校验通过。模型与云端均使用模拟传输，执行流程使用可信本机案例。无真实付费调用、云端作业或不可信脚本执行。以上均为本机结果。
 
 <a id="p049"></a>
 ## v0.4.9 · 开放假设、实验设计与开发反例（2026-12-20）

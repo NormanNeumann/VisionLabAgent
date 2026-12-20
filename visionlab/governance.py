@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError
 from sqlalchemy import select
 
-from . import probes, design
+from . import probes, design, review as charter_review
 from .policy import Strict
 from .store import digest
 from .research import (
@@ -34,6 +34,11 @@ class Proposal(Strict):
     changes: dict = Field(min_length=1, max_length=16)
 
 
+class ReviewRequest(Strict):
+    revision: int = Field(ge=1)
+    requirements: charter_review.Requirements | None
+
+
 class HypothesisSubmission(Strict):
     revision: int = Field(ge=1)
     evidence_id: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -57,6 +62,7 @@ def budget_review(proposal):
     if (
         not diff.get("design", {}).get("after")
         and "budget" not in diff
+        and "requirements" not in diff
         and not (
             limit
             and limit["before"] is not None
@@ -103,12 +109,16 @@ def check_idle(db, item):
         raise HTTPException(409, "已有本地实验，结束后再修订任务书。")
 
 
-def require_execution(db, item, revision):
+def require_execution(db, item, revision, *, local=False):
     row = find(db, item)
     if row["revision"] != revision or row["kind"] != "study":
         raise HTTPException(409, "请打开当前研究版本")
     if row.get("governance_mode") == "copilot":
         raise HTTPException(403, "辅助模式仅提供建议，不提交实验。")
+    if (row.get("requirements") or {}).get("isolation") == "sandbox":
+        raise HTTPException(409, "当前执行器未提供所需强隔离，不能启动作业。")
+    if row.get("requirements") and not local:
+        raise HTTPException(409, "当前执行条件只适用于已签发的本机设计，其他执行器无法核验。")
     if pending(db, item, revision):
         raise HTTPException(409, "任务书待审批，已暂停新动作。")
     return row
@@ -219,7 +229,32 @@ def create_proposal(db, item, row, spec, source, proof, actor="local_user"):
         snapshot=digest(row),
         evidence_hash=digest(proof),
         questions=review(new),
+        assessment=charter_review.assess(new),
     )
+    if source == "hypothesis" and proof.get("skill"):
+        # Keep selected evidence readable after the original study version closes.
+        citations = {}
+        for i, ref in enumerate(proof.get("paper_ids", []), 1):
+            paper = db.scalar(
+                select(study_artifacts.c.payload).where(
+                    study_artifacts.c.id == ref,
+                    study_artifacts.c.item == item,
+                    study_artifacts.c.kind == "paper",
+                    study_artifacts.c.revision == spec.revision,
+                )
+            )
+            if not paper:
+                raise HTTPException(409, "修订引用的论文摘录已不可用")
+            citations[f"P{i}"] = {
+                k: paper[k] for k in ("id", "title", "reference", "locator")
+            }
+        proposal["review_basis"] = dict(
+            skill=proof["skill"],
+            packet=proof["packet"],
+            papers=citations,
+            links=proof.get("paper_links", []),
+            findings=proof.get("findings", []),
+        )
     if gate := budget_review(proposal):
         proposal["budget_review"] = gate
     if source == "probe":
@@ -302,13 +337,29 @@ def router(engine):
             events = list(
                 db.scalars(select(audit.c.payload).where(audit.c.item == item))
             )
+            assessment = charter_review.assess(row, policy=get_execution_policy(engine))
             return dict(
                 revision=row["revision"],
+                assessment=assessment,
                 evidence_id=digest(row),
                 questions=review(row),
                 proposals=sorted(proposals, key=lambda p: -p["created"]),
                 audit=sorted(events, key=lambda p: -p["at"]),
             )
+
+    @api.post("/review")
+    def review_requirements(item: str, spec: ReviewRequest):
+        with engine.connect() as db:
+            row = find(db, item)
+            if row["kind"] != "study" or row["revision"] != spec.revision:
+                raise HTTPException(409, "请重新打开当前研究版本")
+        changes = {"requirements": spec.model_dump()["requirements"]}
+        new, diff = amended(row, changes)
+        return dict(
+            assessment=charter_review.assess(new, policy=get_execution_policy(engine)),
+            diff=diff,
+            evidence_id=digest(row),
+        )
 
     @api.post("/hypotheses", status_code=201)
     def submit_hypotheses(item: str, spec: HypothesisSubmission):
@@ -336,6 +387,10 @@ def router(engine):
                 or plan.minutes > policy["local_mac_max_minutes"]
             ):
                 raise HTTPException(409, "当前本机策略已不允许此设计")
+            try:
+                charter_review.enforce(row, space=plan.space, spec=plan, policy=policy)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
             request = Proposal(**spec.model_dump(), changes=design_changes(row, plan))
             return create_proposal(db, item, row, request, "hypothesis", proof)
 
@@ -417,6 +472,7 @@ def router(engine):
         return process(item, key, spec, budget=False)
 
     def process(item, key, spec, *, budget):
+        policy = get_execution_policy(engine)
         with engine.begin() as db:
             row = editable(db, item, spec.revision)
             if not spec.reason.strip():
@@ -458,7 +514,7 @@ def router(engine):
                     fingerprint=spec.fingerprint,
                     changes={
                         k: p["diff"][k]
-                        for k in ("budget", "token_budget_k", "design")
+                        for k in ("budget", "token_budget_k", "design", "requirements")
                         if k in p["diff"]
                     },
                 )
@@ -482,6 +538,12 @@ def router(engine):
                     if digest(proof) != p["evidence_hash"]:
                         raise HTTPException(409, "证据已更新，请重新审阅")
                 new, _ = amended(row, {k: v["after"] for k, v in p["diff"].items()})
+                if p["diff"].get("design",{}).get("after"):
+                    plan = design.Design.model_validate(new["design"])
+                    try:
+                        charter_review.enforce(new, space=plan.space, spec=plan, policy=policy)
+                    except ValueError as exc:
+                        raise HTTPException(409,str(exc)) from None
                 row = dict(new, kind="study", revision=spec.revision + 1, updated=now)
                 db.execute(
                     revisions.insert().values(

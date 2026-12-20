@@ -282,6 +282,26 @@ def check(page, url):
     page.locator('#brief-form [name="token_budget_k"]').fill("60")
     page.locator("#save-brief").click()
     expect(current).to_have_text("如何降低 Digits 遮挡像素的重建误差？")
+    page.locator(".charter-card summary").filter(has_text="任务书审查").click()
+    page.get_by_text("澄清目标与执行条件", exact=True).click()
+    page.get_by_label("主指标名称", exact=True).fill("rmse")
+    page.get_by_label("主指标单位", exact=True).fill("灰度级")
+    page.get_by_label("最低改善量", exact=True).fill("0.1")
+    page.get_by_label("执行环境", exact=True).select_option("sandbox")
+    page.get_by_role("button", name="检查执行条件").click()
+    expect(page.get_by_text("当前本机执行器无法隔离", exact=False)).to_be_visible()
+    page.get_by_label("执行环境", exact=True).select_option("trusted")
+    expect(page.get_by_text("当前本机执行器无法隔离", exact=False)).to_have_count(0)
+    print("PASS: local charter review, blocked sandbox and stale feedback reset")
+    page.get_by_text("论文阅读与摘录", exact=True).click()
+    page.get_by_label("论文标题").fill("本地测试材料")
+    page.get_by_label("DOI、arXiv 编号或来源").fill("fixture")
+    page.get_by_label("页码或章节").fill("方法")
+    reader = page.get_by_label("论文阅读区")
+    reader.fill("private prefix. directional pixel estimate")
+    reader.evaluate("(field) => field.setSelectionRange(16,field.value.length)")
+    page.get_by_role("button", name="仅保存选中摘录").click()
+    expect(page.get_by_text("本地测试材料 · 方法", exact=True)).to_be_visible()
     page.get_by_label("选择项目文本").set_input_files(
         dict(
             name="README.md",
@@ -291,6 +311,20 @@ def check(page, url):
     )
     page.get_by_role("button", name="检索项目证据").click()
     page.get_by_text("提出新假设与实验设计", exact=True).click()
+    page.get_by_label("假设设计模式").select_option("review")
+    page.get_by_label("本地测试材料 · 方法", exact=False).check()
+    page.get_by_role("button", name="预览任务书审查请求").click()
+    expect(
+        page.locator(".design-review pre").filter(has_text="directional pixel estimate")
+    ).to_be_visible()
+    expect(
+        page.locator(".design-review pre").filter(has_text="private prefix")
+    ).to_have_count(0)
+    page.get_by_label("允许向 mock / mock（example.invalid）发送上述内容一次").check()
+    page.get_by_role("button", name="生成任务书审查建议").click()
+    expect(page.get_by_text("任务书审查建议", exact=True)).to_be_visible()
+    expect(page.get_by_text("待澄清 · 如何划分独立样本？")).to_be_visible()
+    print("PASS: paper selection, scoped disclosure and evidence-backed review")
     page.get_by_label("假设设计模式").select_option("builtin")
     preview = page.get_by_role("button", name="预览假设生成请求")
     preview.click()
@@ -344,6 +378,21 @@ def main():
                 first, mechanism="垂直邻域可纠偏", parameter="vertical", value=0.5
             )
             answer = json.dumps(dict(experiments=[first, second]))
+            if "directional pixel estimate" in request.content.decode():
+                answer = json.dumps(
+                    dict(
+                        findings=[
+                            dict(
+                                field="data",
+                                kind="missing",
+                                source="P1",
+                                quote="directional pixel estimate",
+                                question="如何划分独立样本？",
+                                impact="决定样本分区",
+                            )
+                        ]
+                    )
+                )
             return httpx.Response(
                 200,
                 json=dict(

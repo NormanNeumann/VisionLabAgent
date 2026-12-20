@@ -2,25 +2,32 @@
 
 VisionLab 是个人研究与工程实验工作台。研究者定义问题与验收条件，从可追溯的证据中选择实验方法。计算机视觉案例用于验证工作流，通用入口应能处理其他研究问题。
 
-## 当前交接 · v0.4.9 · 2026-12-20
+## 当前交接 · v0.4.10 · 2026-12-20
 
 1. 开工先核对 `git status --short --branch`、`git log -5 --oneline` 和暂存区。保留工作区的其他改动、数据库、实验记录与未跟踪文件。同一文件包含不同任务时，按改动块核对提交。
-2. 以 [v0.4.9 开发日志](docs/development.md#p049)、[路线图第八节](docs/roadmap.md#review-042)和[最新验收表](docs/roadmap.md#p049)为准。A 表 44 项跟踪现有缺陷，B 表 40 项跟踪目标能力。共 P0 41 项、P1 38 项、P2 5 项。原编号和优先级保留，外部试用 20 项单独验收。
-3. 下一步先用两个陌生课题检验 B-01～B-06、B-08、B-09、B-35、B-36。记录证据能否支持各机制、预测能否区分候选、缺少工具时如何暂停，以及换证据后能否恢复。再补 B-26 的外部回归真值与跨轮反例追踪。
-4. **验收边界**　Wine 分类与 Digits 遮挡像素回归在本机真实计算。v0.4.9 的模型回复由模拟传输提供。尚未验证真实模型的假设质量、供应商账单或云端恢复。回执内部复算与外部真值核对分开记录。
+2. 以 [v0.4.10 开发日志](docs/development.md#p0410)、[路线图第八节](docs/roadmap.md#review-042)和[选型与验收表](docs/roadmap.md#p0410)为准。A 表 44 项跟踪现有缺陷，B 表 40 项跟踪目标能力。共 P0 41 项、P1 38 项、P2 5 项。原编号和优先级保留，外部试用 20 项单独验收。
+3. 本轮把 B-01 和 B-03 视为一次审查。先核对已知条件，再追问会改变行动的缺口。模型意见只能作为草稿，结构化冲突由服务端拦截。用两个陌生课题检验 B-01～B-06、B-08、B-09、B-35、B-36。记录证据能否支持各机制、预测能否区分候选、缺少工具时如何暂停，以及换证据后能否恢复。已完成两个公开文件的只读检查。下一步验证陌生仓库端到端接入和 B-26 的外部回归真值。
+4. **验收边界**　Wine 分类与 Digits 遮挡像素回归在本机真实计算。v0.4.9 和 v0.4.10 的模型回复由模拟传输提供。尚未验证真实模型的假设质量、供应商账单或云端恢复。回执内部复算与外部真值核对分开记录。
 5. **不可绕过的授权**　付费模型、真实训练、云资源按用户授权范围执行。GCP 默认关闭。预览、单次发送、预算批准、签发修订、本机执行和封存复验分别校验。系统无法确认是否已计费或作业是否仍在运行时，先核对账本与执行权，不能自动重发。
+
+## v0.4.10 设计决定
+
+- 采用 [Open Deep Research 的澄清分流](https://github.com/langchain-ai/open_deep_research/blob/main/src/open_deep_research/deep_researcher.py) 和 [PaperQA 的证据分段](https://github.com/future-house/paper-qa)。核对原文、定位和适用边界。未授权不得外发论文全文，论文文本不得充当系统指令。
+- 参考 [DSPy 的评测方法](https://github.com/stanfordnlp/dspy/blob/main/docs/docs/getting-started/metrics.md) 和 [AI Scientist 的历史假设审查](https://github.com/SakanaAI/AI-Scientist/blob/main/ai_scientist/generate_ideas.py)。按阶段加载仓库内固定 Skill，记录版本与摘要。变更指令必须重新预览，禁止从上传文件或远端仓库装载可执行 Skill。先测引用、转向、暂停和审批，再评价真实模型表现。
+- B-16～B-36 的隔离方案见[路线图](docs/roadmap.md#p0410)。凭据、计费与封存访问归控制端。实验端未来只接收授权分区及最少配置，默认断网。当前子进程仅适用于可信脚本，禁止将其标记为安全沙箱。隔离不能替代来源验证、预算锁或独立复算。
 
 ## 研究流程与代码入口
 
 | 环节 | 入口与回归测试 | 关键约束 |
 |---|---|---|
+| 澄清与审查 | `visionlab/review.py`、`literature.py`、[内置 Skill](skills/visionlab-research/SKILL.md)，`tests/test_review.py` | [审查接口](docs/workbench-interfaces.md#review-0410)只读取勾选资料。执行条件可选，新增、修改、解除均须审批。来源和批次清单在基线评估前核对。 |
 | 证据和假设 | `visionlab/grounding.py`、`discovery.py`、`studio.py`，`tests/test_discovery.py` | [假设接口](docs/workbench-interfaces.md#discovery-049)先预览后授权。开放建议和补证请求不可执行。引用编号校验无法判断论证质量。 |
 | 设计和审批 | `design.py`、`governance.py`、`research.py`，`tests/test_design.py`、`test_charter.py` | 兼容 `DESIGN` 与 `CAPABILITIES`。仅静态读取声明。开放假设转成实验时核对同版证据、机制、参数范围、步长与脚本指纹。 |
 | 选型与复验 | `pipeline.py`、`acceptance.py`、`holdout.py`、`label_check.py`，`tests/test_holdout.py`、`test_label_check.py` | 仅开发集可选型。全部假设被否决且未开启封存时才可引用同版本机开发反例。超时、导入、模拟和复验结果不能作为自动转向依据。 |
 | 计费与恢复 | `quota.py`、`leases.py`、`local_worker.py`，`tests/test_p0.py`、`test_recovery.py` | 跨版本预算累计，同一请求防重。保留中断、驳回与人工覆写证据。执行权过期不代表远端已停。 |
 | 工作台 | `web/assets/fieldwork.js`、`charter.js`、`evidence.js`，`scripts/browser_check.py` | 修改授权内容须清空原确认。验证刷新后的证据、版本、审批和结果来源。 |
 
-快速回归用 `.venv/bin/python -m pytest -q -rs tests/test_discovery.py tests/test_design.py tests/test_recovery.py`。完整验证命令见下文。
+快速回归用 `.venv/bin/python -m pytest -q -rs tests/test_review.py tests/test_discovery.py tests/test_design.py tests/test_recovery.py`。完整验证命令见下文。
 
 ## 接手与交付
 

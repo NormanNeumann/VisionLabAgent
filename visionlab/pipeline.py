@@ -781,6 +781,8 @@ def report(trace, packet=None):
         if plan.discovery:
             origin = plan.discovery
             out.append(f"假设来源 · {safe(origin.model)} · 资料 {origin.packet} · 开发反例 {origin.trace or '无'}")
+            if origin.evidence_digest:
+                out.append("研究 Skill 与补充依据指纹 · " + origin.evidence_digest)
             if origin.idea_id:
                 out.append("开放假设记录 · " + origin.idea_id)
             for i, p in enumerate(origin.predictions, 1):

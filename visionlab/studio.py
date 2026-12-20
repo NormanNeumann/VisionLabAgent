@@ -18,7 +18,7 @@ import httpx
 
 from . import grounding, pipeline, local_worker, governance, holdout, probes, label_check
 from .leases import Lease
-from . import discovery
+from . import discovery, literature, review as charter_review
 from .design import Design, EXAMPLE
 from .assistant import (
     RECOMMENDED_LIMITS_K,
@@ -347,6 +347,65 @@ def router(engine, model_access):
                 return read(db, item, spec.revision, key)
         return record
 
+    @api.post("/papers")
+    def save_paper(item: str, spec: literature.Paper):
+        content = spec.model_dump()
+        key = digest(["paper", item, content])
+        record = dict(id=key, created=time.time(), **content)
+        with engine.begin() as db:
+            row = governance.lock_record(db, item, spec.revision)
+            if row["kind"] != "study":
+                raise HTTPException(422, "请选择研究任务书")
+            if existing := read(db, item, spec.revision, key):
+                return existing
+            add(db, item, spec.revision, key, "paper", record)
+        return record
+
+    def prior_rejections(db, item, row):
+        from .research import revisions
+
+        history = []
+        signed = row.get("design") or {}
+        original_sha = signed.get("adapter_sha256")
+        revision = row["revision"]
+        # Follow only approved parent links. Do not scan unrelated runs.
+        while parent := (signed.get("discovery") or {}).get("trace"):
+            previous = db.execute(
+                select(a.c.revision, a.c.payload).where(
+                    a.c.item == item,
+                    a.c.id == parent,
+                    a.c.kind == "trace",
+                    a.c.revision < revision,
+                )
+            ).first()
+            if not previous or len(history) >= 80:
+                raise HTTPException(409, "开发反例链不完整或过长，请人工复核")
+            revision = previous.revision
+            old = db.scalar(
+                select(revisions.c.payload).where(
+                    revisions.c.item == item, revisions.c.id == digest([item, revision])
+                )
+            )
+            if not old:
+                raise HTTPException(409, "反例缺少已签发的历史版本")
+            try:
+                evidence = discovery.counterexamples(
+                    previous.payload, old, original_sha
+                )
+            except ValueError:
+                raise HTTPException(409, "历史开发反例不符合当前证据约束") from None
+            for e in evidence.values():
+                history.append(
+                    dict(
+                        revision=revision,
+                        parameter=e["parameter"],
+                        value=e["value"],
+                        mechanism=e["mechanism"],
+                    )
+                )
+            signed = old["design"]
+        return history
+
     @api.post("/hypotheses")
     def hypotheses(item: str, spec: discovery.Request):
         revision = spec.revision
@@ -355,9 +414,31 @@ def router(engine, model_access):
             context = read(db, item, revision, spec.packet)
             trace = read(db, item, revision, spec.trace) if spec.trace else None
             ideas = read(db, item, revision, spec.idea_id) if spec.idea_id else None
+            papers = []
+            for paper_id in spec.paper_ids:
+                p = db.scalar(
+                    select(a.c.payload).where(
+                        a.c.item == item,
+                        a.c.revision == revision,
+                        a.c.id == paper_id,
+                        a.c.kind == "paper",
+                    )
+                )
+                if not p:
+                    raise HTTPException(422, "论文摘录不属于当前研究版本")
+                papers.append(p)
+            prior = prior_rejections(db, item, row) if spec.trace else []
+        system, skill = literature.skill(spec, discovery.SYSTEM)
         try:
             prompt, sha = discovery.prepare(
-                spec, row, context, trace, get_execution_policy(engine), ideas
+                spec,
+                row,
+                context,
+                trace,
+                get_execution_policy(engine),
+                ideas,
+                papers,
+                prior,
             )
         except ValidationError:
             raise HTTPException(422, "请检查适配器、量纲和证据格式") from None
@@ -365,7 +446,9 @@ def router(engine, model_access):
             raise HTTPException(422, str(exc)[:300]) from None
         key = digest(
             [
-                "hypotheses-v1",
+                "hypotheses-v2",
+                skill["sha256"],
+                spec.paper_ids,
                 item,
                 revision,
                 spec.packet,
@@ -377,11 +460,12 @@ def router(engine, model_access):
                 prompt,
             ]
         )
-        fingerprint = digest([key, row, discovery.SYSTEM, spec.limit_k])
+        fingerprint = digest([key, row, system, spec.limit_k])
         if not spec.share:
             return dict(
                 prompt=prompt,
-                system=discovery.SYSTEM,
+                system=system,
+                skill=skill,
                 fingerprint=fingerprint,
                 adapter_sha256=sha,
             )
@@ -395,27 +479,30 @@ def router(engine, model_access):
             id=key,
             message=key,
             role="main",
-            skill="hypotheses@0.4.9",
+            skill="visionlab-research@" + skill["version"],
+            skill_hash=skill["sha256"],
             packet=spec.packet,
             status="调用中",
             started=time.time_ns() // 1000000,
-            reason="提出竞争假设与最小对照",
+            reason="审查研究任务书"
+            if spec.mode == "review"
+            else "提出竞争假设与最小对照",
             model="main",
             usage={},
             input_hash=digest(prompt),
             intent_hash=digest(["hypotheses", item, prompt]),
             limit_k=spec.limit_k,
-            operation="hypotheses",
+            operation="charter-review" if spec.mode == "review" else "hypotheses",
         )
         try:
             with engine.begin() as db:
-                lease = register(db, item, revision, entry, prompt, discovery.SYSTEM)
+                lease = register(db, item, revision, entry, prompt, system)
         except IntegrityError:
             raise HTTPException(409, "请求已登记，请先核对账本，未再次发送") from None
         with accounting(engine, lease, entry) as settle:
             try:
                 response = model_access(
-                    spec.route, prompt, discovery.SYSTEM, limit_k=spec.limit_k
+                    spec.route, prompt, system, limit_k=spec.limit_k
                 )
             except HTTPException as exc:
                 entry.update(
@@ -432,10 +519,10 @@ def router(engine, model_access):
             )
             try:
                 result = discovery.compile_answer(
-                    response["reply"], spec, prompt, sha, entry["model"]
+                    response["reply"], spec, prompt, sha, entry["model"], skill
                 )
             except (ValueError, TypeError, RecursionError, OverflowError):
-                msg = "假设格式、证据引用、预测或参数范围不合规，未创建实验。请核对账本和资料。"
+                msg = "返回格式、证据原文、预测或参数范围未通过检查，未创建实验。请核对账本和资料。"
                 entry.update(status="失败", error=msg, error_code="hypothesis_invalid")
                 raise HTTPException(422, msg) from None
             record = dict(
@@ -443,6 +530,8 @@ def router(engine, model_access):
                 revision=revision,
                 packet=spec.packet,
                 trace=spec.trace,
+                skill=skill,
+                paper_ids=spec.paper_ids,
                 model=entry["model"],
                 created=time.time(),
                 usage=entry["usage"],
@@ -621,16 +710,19 @@ def router(engine, model_access):
     @api.get("")
     def history(item: str, revision: int):
         with engine.connect() as db:
-            study(db, item, revision)
+            row=study(db, item, revision)
             rows = db.execute(
                 select(a.c.kind, a.c.payload).where(
                     a.c.item == item, a.c.revision == revision
                 )
             )
-            data = {"context": [], "plan": [], "trace": [], "hypothesis": []}
+            data = {"context": [], "plan": [], "trace": [], "hypothesis": [], "paper": []}
             for k, r in rows:
                 if k not in data:
                     continue
+                if k == "context":
+                    if questions:=charter_review.evidence_questions(row,r):
+                        r=dict(r, review_questions=questions)
                 if k == "trace":
                     if "origin" not in r and "原始基线配置" in r.get("text", ""):
                         parsed = pipeline.parse(r["text"])
@@ -830,7 +922,7 @@ def router(engine, model_access):
 
     def save_review(db, item, revision, job, review, actor):
         if review["state"] != "rejected":
-            governance.require_execution(db, item, revision)
+            governance.require_execution(db, item, revision, local=True)
         job["review"] = review
         db.execute(local_runs.update().where(local_runs.c.id == job["id"]).values(payload=job))
         governance.record(
@@ -874,7 +966,7 @@ def router(engine, model_access):
                 "硬约束拦截：当前未开启 Mac 本地轻量执行开关。请在「运行策略」中显式开启后再运行。",
             )
         with engine.connect() as db:
-            charter = governance.require_execution(db, item, spec.revision)
+            charter = governance.require_execution(db, item, spec.revision, local=True)
             plan_hash = ""
             if spec.plan_id:
                 record = read(db, item, spec.revision, spec.plan_id)
@@ -890,6 +982,14 @@ def router(engine, model_access):
         if not candidate_path.is_file() or candidate_path.suffix != ".py":
             raise HTTPException(422, "请提供本机已存在且经你审阅的 Python 适配器脚本（.py）。")
         design = charter.get("design")
+        if charter.get("requirements"):
+            if not design:
+                raise HTTPException(409, "已明确执行条件，请先签发匹配的实验设计。")
+            signed = Design.model_validate(design)
+            try:
+                charter_review.enforce(charter, space=signed.space, spec=signed, policy=pol)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
         if not design and candidate_path in {(ROOT / p).resolve() for p in (EXAMPLE, discovery.EXAMPLE)}:
             raise HTTPException(409, "请先在任务书审查中生成并批准实验设计。")
         if design and ((spec.max_trials or 0)>design["trials"] or (spec.minutes or 0)>design["minutes"]):
@@ -936,7 +1036,7 @@ def router(engine, model_access):
                         raise HTTPException(409, "本次授权编号已用于不同的脚本或运行条件。")
                     return run_view(db, prior)
                 lease.acquire(db)
-                charter = governance.require_execution(db, item, spec.revision)
+                charter = governance.require_execution(db, item, spec.revision, local=True)
                 db.execute(
                     local_runs.insert().values(
                         id=run_token,
@@ -990,7 +1090,7 @@ def router(engine, model_access):
                 raise TimeoutError("已到原作业时限，未放行新动作。")
             with engine.connect() as db:
                 lease.guard(db)
-                governance.require_execution(db, item, spec.revision)
+                governance.require_execution(db, item, spec.revision, local=True)
             if sys.platform == "darwin" and not get_execution_policy(engine)["allow_local_mac"]:
                 raise ValueError("本机执行开关已关闭")
 
@@ -1003,6 +1103,7 @@ def router(engine, model_access):
                 if stage == "baseline":
                     if not contract.get("simulated"):
                         try:
+                            charter_review.validate_manifest(charter.get("requirements"), manifest)
                             holdout.check_history(db, item, trace["id"], manifest)
                         except ValueError:
                             job_state["history_blocked"] = True

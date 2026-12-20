@@ -3,7 +3,6 @@
 import ast
 import hashlib
 import math
-import re
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -66,6 +65,7 @@ class Prediction(Strict):
 
 class Discovery(Strict):
     packet: str = Field(pattern="^[a-f0-9]{64}$")
+    evidence_digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     trace: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     idea_id: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     model: Text
@@ -249,72 +249,12 @@ def check_space(space, raw, spec, row, policy):
     errors = inspection["issues"]
     if inspection["unresolved"]:
         errors.append("缺少顶层模块 " + "、".join(inspection["unresolved"]))
-    if (
-        spec.trials > policy["local_mac_max_trials"]
-        or spec.minutes > policy["local_mac_max_minutes"]
-    ):
-        errors.append("申请的轮数或时限超出本机策略")
-    for rule in row.get("rules", []):
-        if rule["direction"] == "observe":
-            continue
-        name = rule["name"].strip()
-        if rule.get("each") and not space.supports_seeds:
-            errors.append(f"{name} 要求逐种子回执，适配器未声明支持")
-        if name not in [space.metric, *space.guards] or name != rule["name"]:
-            errors.append(f"适配器未声明验收指标 {name}")
-        if name != space.metric:
-            continue
-        if name == "accuracy" and any(
-            abs(rule[k]) > 1 for k in ("min", "max") if rule.get(k) is not None
-        ):
-            errors.append("accuracy 阈值超过比例范围")
-        if rule["unit"].strip() and rule["unit"].strip() != space.unit:
-            errors.append(f"{name} 单位冲突，适配器使用 {space.unit}")
-        if (space.direction == "max" and rule["direction"] in ("low", "cap")) or (
-            space.direction == "min" and rule["direction"] in ("high", "gain")
-        ):
-            errors.append(f"{name} 优化方向冲突")
     if errors:
         raise ValueError("。".join(errors))
+    from .review import enforce
+    enforce(row, space=space, spec=spec, policy=policy)
 
 
 def questions(row):
-    """Ask about a decision only when its answer changes the proposed action."""
-    if row.get("design"):
-        return {}
-    q = {}
-    question = row.get("question", "")
-    diagnostic = re.search(r"原因|为何|为什么|诊断|定位|why\b|diagnos", question, re.I)
-    reproduction = re.search(r"复现|重现|replicat|reproduc", question, re.I)
-    cost = re.search(
-        r"延迟|资源|成本|耗时|加速|内存|latency|memory|cost", question, re.I
-    )
-    if not row.get("data", "").strip():
-        q["data"] = (
-            "哪些失败样本和正常样本可用于配对排查？"
-            if diagnostic
-            else "哪些样本可以开发，哪些独立来源必须留到最后复验？"
-        )
-    if reproduction and not row.get("repo", "").strip():
-        q["repo"] = "要复现哪个版本的原始实现和评测协议？"
-    active = [r for r in row.get("rules", []) if r["direction"] != "observe"]
-    mixed = re.search(
-        r"同时|兼顾|前提下|且保持|且不|又要|without|while", question, re.I
-    )
-    if mixed and len(active) < 2:
-        q["rules"] = "优先改善哪个指标？其余指标允许退步多少，哪些必须满足绝对上下限？"
-    elif not active:
-        if not row.get("criteria", "").strip() or not diagnostic:
-            q["rules"] = (
-                "什么观察能排除一个可能的原因？"
-                if diagnostic
-                else "要保持哪项质量指标，成本至少降低多少？"
-                if cost
-                else "用什么指标和最小变化决定是否替换基线？"
-            )
-    if row.get("governance_mode") != "copilot":
-        if not row.get("budget", "").strip():
-            q["budget"] = "最多允许几轮开发实验、几分钟运行时间？"
-        if cost and not row.get("environment", "").strip():
-            q["environment"] = "在哪种硬件和批量下比较开销？"
-    return q
+    from .review import assess
+    return assess(row)["questions"]

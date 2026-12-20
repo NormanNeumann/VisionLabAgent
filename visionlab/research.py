@@ -17,6 +17,7 @@ from sqlalchemy import BigInteger, Table, Column, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 
 from .design import Design
+from .review import Requirements
 from .datasets import MAX_BYTES
 from .policy import Strict
 from .store import ROOT, digest, meta as metadata, table
@@ -121,6 +122,7 @@ class Record(Strict):
 
 class Study(Record):
     design: Design | None = None
+    requirements: Requirements | None = None
     governance_mode: Literal["copilot", "supervised", "autonomous"] = "supervised"
     question: str = Field(min_length=1, max_length=4000)
     repo: str = Field(default="", max_length=4000)

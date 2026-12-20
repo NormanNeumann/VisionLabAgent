@@ -5,10 +5,11 @@ function charterReview(item) {
   const summary = el('summary', '正在核对任务书…');
   const message = el('p', '', 'error');
   const modes = {copilot: '辅助 · 仅建议', supervised: '半自动', autonomous: '预授权'};
-  const fields = {design:'实验设计', name:'名称', question:'问题', governance_mode:'治理模式', scope:'授权范围',
+  const fields = {requirements:'执行条件',design:'实验设计', name:'名称', question:'问题', governance_mode:'治理模式', scope:'授权范围',
     rules:'验收指标', budget:'运行预算', token_budget_k:'常规预算（k tokens）',
     criteria:'验收说明', repo:'代码', data:'数据', environment:'环境'};
   const show = (k, v) => {
+    if (k === 'requirements') return describeRequirements(v);
     if (k === 'design') return v ? designLines(v).join(' · ') : '未绑定';
     if (v === null || v === '') return k === 'token_budget_k' ? '未设上限' : '未填写';
     if (k === 'governance_mode') return modes[v];
@@ -22,9 +23,12 @@ function charterReview(item) {
     if (data.revision !== item.revision) throw Error('任务书已更新，请重新打开');
     const active = data.proposals.find(p => p.state === 'pending');
     const questions = Object.values(data.questions);
+    const conflicts = data.assessment?.conflicts || [];
     summary.textContent = (modes[item.governance_mode] || modes.supervised) + ' · 任务书审查 · ' +
-      (active ? '待审批，已暂停新实验' : questions.length ? questions.length + ' 项待明确' : item.design ? '已签发单因素实验设计' : '已登记关键条件');
-    panel.open = !!active || !!item.human_override;
+      (active ? '待审批，已暂停新实验' : conflicts.length ? conflicts.length + ' 项冲突，本机设计已阻止' : questions.length ? questions.length + ' 项待明确' : item.design ? '已签发单因素实验设计' : '已登记关键条件');
+    panel.open = !!active || !!item.human_override || !!conflicts.length;
+    if (item.requirements) panel.append(el('p', '当前执行条件 · ' + describeRequirements(item.requirements)));
+    for (const c of conflicts) panel.append(el('p', c.detail, 'v4-warn'));
     if (item.human_override) panel.append(el('p', '该版本含人工覆写，结果仅供参考，不可认定为通过独立复验。', 'v4-warn'));
     if (active) {
       panel.append(el('h3', '修订 v' + item.revision + ' → v' + (item.revision + 1)),
@@ -43,6 +47,7 @@ function charterReview(item) {
         changes.append(el('dt',fields[k] || k),el('dd',show(k,values.before) + ' → ' + show(k,values.after)));
       }
       panel.append(changes);
+      for (const c of active.assessment?.conflicts || []) panel.append(el('p', '修订后仍受限 · ' + c.detail, 'v4-warn'));
       const budget = active.budget_review?.state === 'pending';
       if (active.budget_review) panel.append(el('p', budget ?
         '先单独审阅预算。批准后仍需签发新版本才生效，驳回将终止整份提案并记录人工覆写。' :
@@ -76,7 +81,20 @@ function charterReview(item) {
     if (!active) {
       panel.className = 'design-review';
       if (item.design) panel.append(designSummary(item.design, '已签发的实验设计'));
-      panel.append(designEditor(item, path));
+      panel.append(requirementEditor(item, path), designEditor(item, path));
+    }
+    for (const p of data.proposals) {
+      const basis = p.review_basis;
+      if (!basis) continue;
+      const details = el('details','','design-review');
+      const status = {pending:'待审批', approved:'已批准', rejected:'已驳回'};
+      details.append(el('summary','v'+p.revision+' 审查依据 · '+(status[p.state]||p.state)+' · '+p.evidence_id.slice(0,8)),
+        el('p',basis.skill.name+' · '+basis.skill.version+' · '+basis.skill.stages.join(' / ')),
+        el('p','证据包 '+basis.packet.slice(0,12)+' · 指令指纹 '+basis.skill.sha256.slice(0,12)));
+      for (const [key,ref] of Object.entries(basis.papers)) details.append(el('p',[key,ref.title,ref.reference,ref.locator].join(' · ')));
+      for (const link of basis.links) details.append(el('p','h'+link.candidate+' · '+link.source+' · '+link.quote+' · '+link.limit));
+      for (const f of basis.findings) details.append(el('p',f.source+' · '+f.quote+' · '+f.question+' · '+f.impact));
+      panel.append(details);
     }
     if (data.audit.length) {
       const log = el('details','');
@@ -91,6 +109,76 @@ function charterReview(item) {
     }
   }).catch(e => { summary.textContent = '任务书审查不可用'; message.textContent = e.message; panel.open = true; });
   return panel;
+}
+
+function describeRequirements(r) {
+  if (!r) return '未指定';
+  const partition = {ids:'样本',sources:'来源',batches:'批次'};
+  return [r.metric + (r.direction === 'min' ? ' 降低' : ' 提高') + '至少 ' + r.gain + ' ' + r.unit,
+    r.device.toUpperCase(), '最多 ' + r.trials + ' 轮 / ' + r.minutes + ' 分钟',
+    '按' + partition[r.partition] + '隔离', r.isolation === 'sandbox' ? '必须强隔离' : '仅可信脚本'].join(' · ');
+}
+
+function requirementEditor(item, path) {
+  const box = el('details', '', 'design-review'), grid = el('div', '', 'design-fields');
+  const output = el('div', ''), values = {}, initial = item.requirements || {};
+  let ticket = 0;
+  const reset = () => { ticket++; output.replaceChildren(); };
+  function field(key, label, fallback, opts) {
+    const wrap = el('label', label);
+    const input = el(Array.isArray(opts) ? 'select' : 'input', '');
+    if (Array.isArray(opts)) {
+      for (const [value, name] of opts) input.append(new Option(name, value));
+    } else if (typeof opts === 'number') {
+      input.type = 'number'; input.min = opts ? '1' : '0'; input.step = opts ? '1' : 'any';
+      if (opts) input.max = String(opts);
+    }
+    input.setAttribute('aria-label',label);
+    input.required = true; input.value = initial[key] ?? fallback;
+    input.oninput = reset; input.onchange = reset;
+    wrap.append(input); grid.append(wrap); values[key] = input;
+  }
+  field('metric','主指标名称','');
+  field('direction','优化方向','min',[['min','降低'],['max','提高']]);
+  field('unit','主指标单位',''); field('gain','最低改善量','',0);
+  field('trials','执行轮数上限',2,8); field('minutes','执行时限（分钟）',2,60);
+  field('device','所需设备','cpu',[['cpu','CPU'],['gpu','必须使用 GPU']]);
+  field('partition','隔离依据','ids',[['ids','样本 ID'],['sources','原始来源'],['batches','批次']]);
+  field('isolation','执行环境','trusted',[['trusted','已审阅的可信脚本'],['sandbox','必须强隔离（尚不可用）']]);
+  async function preview(clear) {
+    reset();
+    const current = ticket, conditions = {};
+    if (!clear) for (const [key,control] of Object.entries(values)) {
+      if (!control.reportValidity()) return;
+      conditions[key] = control.type === 'number' ? control.valueAsNumber : control.value.trim();
+    }
+    const body = {revision:item.revision, requirements:clear ? null : conditions};
+    try {
+      const result = await researchAPI(path + '/review',body);
+      if (ticket !== current) return;
+      output.append(el('p', describeRequirements(body.requirements)));
+      for (const c of result.assessment.conflicts) output.append(el('p', c.detail, 'v4-warn'));
+      for (const q of Object.values(result.assessment.questions)) output.append(el('p', q));
+      if (result.diff.design) output.append(el('p','签发修订将解除旧实验设计。','v4-warn'));
+      const reason = el('input',''); reason.placeholder = '执行条件修订依据'; reason.maxLength = 500;
+      reason.setAttribute('aria-label','执行条件修订依据');
+      const submit = button('提交执行条件审批', async () => {
+        if (ticket !== current || !reason.value.trim()) { reason.focus(); return; }
+        submit.disabled = true;
+        try {
+          await researchAPI(path,{revision:item.revision, evidence_id:result.evidence_id,
+            reason:reason.value.trim(), changes:{requirements:body.requirements}});
+          if (box.isConnected) research.open(item.id);
+        } catch(e) { output.append(el('p',e.message,'error')); submit.disabled=false; }
+      }, 'primary');
+      output.append(reason,submit);
+    } catch(e) { if (ticket === current) output.append(el('p',e.message,'error')); }
+  }
+  box.append(el('summary','澄清目标与执行条件'), el('p','可选。用主指标原单位填写改善量。签发后本机实验须先绑定匹配的设计。检查只在本机进行。'),
+    grid,button('检查执行条件',()=>preview(false),'quiet'));
+  if (item.requirements) box.append(button('预览解除执行条件',()=>preview(true),'quiet'));
+  box.append(output);
+  return box;
 }
 
 function designLines(plan) {

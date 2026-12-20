@@ -7,7 +7,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
   const error = el('p', '', 'error'); error.setAttribute('role', 'alert');
   const planning = el('section', ''), live = el('section', ''), review = el('section', ''), refsPane = el('section', ''), activityPane = el('section', '');
   const panes = [planning, live, review, refsPane, activityPane];
-  const state = { contexts: [], plans: [], traces: [], failedPlans: [], localJob: null, context: null, plan: null, trace: null };
+  const state = { papers: [], hypotheses: [], contexts: [], plans: [], traces: [], failedPlans: [], localJob: null, context: null, plan: null, trace: null };
   root.record = state;
 
   const row = (...nodes) => { const x = el('div', '', 'v4-row'); x.append(...nodes); return x; };
@@ -89,7 +89,43 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
   );
 
   const contexts = select('证据版本'), results = el('div', '');
-  planning.append(materials, contexts, results);
+  const reader = el('details', '', 'v4-sources'), savedPapers = el('div', '');
+  const paperText = el('textarea', ''), paperFile = el('input', ''), paperError = el('p', '', 'error');
+  paperFile.type = 'file'; paperFile.accept = '.txt,.md'; paperFile.setAttribute('aria-label','本地论文文本');
+  paperText.rows = 12; paperText.setAttribute('aria-label','论文阅读区');
+  paperText.placeholder = '粘贴论文原文或打开本地 TXT / Markdown。选中需要引用的一段文字。';
+  const paperFields = el('div', '', 'design-fields');
+  function paperField(title,max) {
+    const label=el('label',title), input=el('input','');
+    input.required=true; input.maxLength=max; label.append(input); paperFields.append(label);
+    return input;
+  }
+  const paperTitle=paperField('论文标题',320), ref=paperField('DOI、arXiv 编号或来源',320), locator=paperField('页码或章节',160);
+  paperFile.onchange = async () => {
+    const f = paperFile.files[0];
+    if (!f) return;
+    paperError.textContent = ''; paperText.value = '';
+    if (f.size > 2000000) { paperError.textContent='请打开 2 MB 以内的论文文本。'; return; }
+    try {
+      const value = await f.text();
+      if (paperFile.files[0] === f) { paperText.value=value; paperTitle.value=f.name.slice(0,320); ref.value=''; locator.value=''; }
+    } catch(e) { paperError.textContent=e.message; }
+  };
+  const saveExcerpt = button('仅保存选中摘录', async () => {
+    paperError.textContent='';
+    const excerpt=paperText.value.slice(paperText.selectionStart,paperText.selectionEnd).trim();
+    if (excerpt.length<6 || excerpt.length>2400) { paperError.textContent='请在阅读区选中 6～2400 字的原文。'; return; }
+    for (const input of [paperTitle,ref,locator]) if (!input.reportValidity()) return;
+    saveExcerpt.disabled=true;
+    try {
+      await researchAPI(api+'/papers',{revision,title:paperTitle.value.trim(),reference:ref.value.trim(),locator:locator.value.trim(),excerpt});
+      await refresh(state.context?.id);
+    } catch(e) { paperError.textContent=e.message; }
+    finally { saveExcerpt.disabled=false; }
+  },'quiet');
+  reader.append(el('summary','论文阅读与摘录'),el('p','全文留在浏览器。只保存选段与出处，来源为手工登记。检索项目证据后，可在提出假设时勾选摘录并预览。'),
+    paperFile,paperText,paperFields,saveExcerpt,paperError,savedPapers);
+  planning.append(materials, reader, contexts, results);
 
   function triggerPlanRetry(failedCall, packetId) {
     const cfg = models.profile('main');
@@ -121,6 +157,25 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     for (const record of records) {
       const card = el('section', '', 'design-summary');
       card.append(el('small', record.model + ' · ' + fmtDate(record.created) + ' · 未经实验确认'));
+      if (record.skill) card.append(el('p',record.skill.name + ' · ' + record.skill.version + ' · ' + record.skill.stages.join(' / ')));
+      if (record.findings) {
+        card.append(el('h3','任务书审查建议'),el('small','意见仅供复核。请在任务书中修订并提交审批。'));
+        if (!record.findings.length) card.append(el('p','模型未提出新问题，仍需核对本机检查。'));
+        for (const f of record.findings) card.append(el('p',(f.kind==='missing'?'待澄清':'可能冲突')+' · '+f.question),
+          el('p',f.source+' · '+f.quote),el('p','影响 · '+f.impact));
+      }
+      for (const [i,key] of (record.paper_ids||[]).entries()) {
+        const p=state.papers.find(x=>x.id===key);
+        if (p) card.append(el('p','P'+(i+1)+' · '+p.title+' · '+p.reference+' · '+p.locator));
+      }
+      for (const link of record.paper_links||[]) card.append(el('p','h'+link.candidate+' / '+link.source+' · '+link.quote),
+        el('p','迁移限制 · '+link.limit));
+      if (record.ablation) {
+        const a=record.ablation;
+        card.append(el('h3','消融建议 · '+a.factors.join(' × ')),el('p',a.reason),
+          el('pre',JSON.stringify(a.controls,null,2)),
+          el('p','同一开发分区比较 AB − A − B + 基线，指标为 '+a.metric+'。仅供审查，组合实验未获授权。'));
+      }
       if (record.pause) {
         card.append(el('p', '等待补证 · ' + record.pause, 'v4-warn'),
           el('small', '补充资料后重新检索并预览。系统不会自动重试。'));
@@ -157,6 +212,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     }
     const mode = select('假设设计模式'), file = el('input', '');
     mode.append(new Option('开放探索 · 仅提出假设与实验思路', 'ideas'),
+      new Option('任务书审查 · 核对证据并澄清问题', 'review'),
       new Option('可执行设计 · Digits 遮挡像素重建（RMSE）', 'builtin'),
       new Option('可执行设计 · 自定义 CAPABILITIES 适配器', 'custom'));
     file.type = 'file'; file.accept = '.py'; file.hidden = true;
@@ -173,6 +229,21 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       ideas.append(new Option('沿用开放假设 · ' + r.ideas[0].mechanism, r.id));
     }
     ideas.hidden = true;
+    const optionalFields = el('div',''); optionalFields.hidden=true;
+    const reviewFields = [];
+    for (const [key,label] of Object.entries({data:'数据',environment:'环境',budget:'预算说明',scope:'权限范围',repo:'代码地址'})) {
+      if (!item[key]?.trim()) continue;
+      const [wrap,box]=check('附上任务书中的'+label+'（请先脱敏）');
+      optionalFields.append(wrap); reviewFields.push({key,box}); box.onchange=()=>reset();
+    }
+    const paperChoices = el('div','');
+    if (state.papers.length) paperChoices.append(el('small','可选论文证据 · 最多三段，编号以预览为准'));
+    const selectedPapers=state.papers.map(p=>{
+      const [label,input]=check(p.title+' · '+p.locator+' · '+p.excerpt.slice(0,55));
+      paperChoices.append(label);
+      input.onchange=()=>{ reset(); ideas.value=''; };
+      return {input,id:p.id};
+    });
     const fields = el('div', '', 'design-fields'), preview = el('div', '');
     fields.hidden = true;
     function number(label, initial, max) {
@@ -190,14 +261,21 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     let generation = 0;
     const reset = () => { generation++; preview.replaceChildren(); message.textContent = ''; };
     mode.onchange = () => {
-      reset(); fields.hidden = mode.value === 'ideas'; file.hidden = mode.value !== 'custom';
+      reset(); fields.hidden = ['ideas','review'].includes(mode.value); file.hidden = mode.value !== 'custom';
+      optionalFields.hidden=mode.value!=='review';
+      prepare.textContent = mode.value==='review'?'预览任务书审查请求':'预览假设生成请求';
+      trace.hidden = mode.value==='review' || trace.options.length<2;
+      if (trace.hidden) trace.value='';
+      if (fields.hidden) ideas.value='';
       ideas.hidden = fields.hidden || ideas.options.length < 2;
       gain.value = mode.value === 'custom' ? '' : '0.05';
     };
     for (const input of [file, gain, trials, minutes, limit, trace]) input.oninput = reset;
     ideas.onchange = () => {
       reset();
-      trace.value = records.find(r => r.id === ideas.value)?.trace || '';
+      const origin = records.find(r => r.id === ideas.value);
+      trace.value = origin?.trace || '';
+      if (origin) for (const {input,id} of selectedPapers) input.checked = (origin.paper_ids||[]).includes(id);
     };
     trace.onchange = () => { reset(); ideas.value = ''; };
     const prepare = button('预览假设生成请求', async () => {
@@ -205,7 +283,10 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       const ticket = generation;
       if (!limit.reportValidity()) return;
       const body = {revision, route:cfg.route, packet:ctx.id, mode:mode.value, limit_k:limit.valueAsNumber};
+      if (body.mode==='review') body.review_fields=reviewFields.filter(x=>x.box.checked).map(x=>x.key);
       if (trace.value) body.trace = trace.value;
+      body.paper_ids = records.find(r=>r.id===ideas.value)?.paper_ids || selectedPapers.filter(p=>p.input.checked).map(p=>p.id);
+      if (body.paper_ids.length>3) { message.textContent='一次最多选择三段论文证据。'; return; }
       if (!fields.hidden) {
         for (const x of [gain, trials, minutes]) if (!x.reportValidity()) return;
         if (!gain.valueAsNumber) { gain.focus(); return; }
@@ -223,7 +304,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         if (ticket !== generation) return;
         const [permission, consent] = check('允许向 ' + cfg.name + ' / ' + cfg.model + '（' + new URL(cfg.url).host +
           '）发送上述内容一次，推理与输出最多 ' + body.limit_k + 'k tokens，可能产生费用。');
-        const send = button('生成竞争假设', async () => {
+        const send = button(body.mode==='review'?'生成任务书审查建议':'生成竞争假设', async () => {
           if (!consent.checked || ticket !== generation) return;
           send.disabled = true; consent.disabled = true;
           try {
@@ -234,13 +315,14 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         }, 'primary');
         send.disabled = true;
         consent.onchange = () => send.disabled = !consent.checked;
-        preview.append(el('h3', '核对模型指令和即将发送的数据'), el('pre', draft.system),
+        preview.append(el('h3', '核对模型指令和即将发送的数据'),
+          el('small', draft.skill ? draft.skill.name+' · '+draft.skill.version+' · '+draft.skill.stages.join(' / ') : ''), el('pre', draft.system),
           el('pre', JSON.stringify(JSON.parse(draft.prompt), null, 2)), permission, send);
       } catch (e) { if (ticket === generation) message.textContent = e.message; }
       finally { prepare.disabled = false; }
     }, 'quiet');
     panel.append(el('p', '开放探索可跨领域提出对照。可执行设计仅在可信脚本的数值范围内选择单因素改动。预览会在本机静态检查脚本。'),
-      mode, file, trace, ideas, fields, quota, prepare, preview);
+      mode, file, trace, ideas, optionalFields, paperChoices, fields, quota, prepare, preview);
     return panel;
   }
 
@@ -269,6 +351,18 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         card.append(link);
       }
       results.append(card); links.set(d.id, card);
+    }
+
+    if (ctx.review_questions?.length) {
+      const advice=el('section','','design-summary');
+      advice.append(el('h3','依据代码待澄清的条件'),el('small','静态检查只读取命中片段。请核对实际执行路径。'));
+      for (const q of ctx.review_questions) {
+        advice.append(el('p',q.question),el('p',q.impact),button('查看依据 '+q.source,()=>{
+          const source=links.get(q.source);
+          if (source) { source.open=true; source.scrollIntoView({block:'center'}); }
+        },'quiet'));
+      }
+      results.append(advice);
     }
 
     // Show unresolved failed plan calls for this packet with audited secondary-confirmation retry!
@@ -881,6 +975,13 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     state.contexts = data.context || [];
     state.plans = data.plan || [];
     state.hypotheses = data.hypothesis || [];
+    state.papers = data.paper || [];
+    savedPapers.replaceChildren();
+    for (const p of state.papers) {
+      const card=el('details','','v4-step');
+      card.append(el('summary',p.title+' · '+p.locator),el('small',p.reference+' · '+p.id.slice(0,12)),el('pre',p.excerpt));
+      savedPapers.append(card);
+    }
     state.traces = data.trace || [];
     state.failedPlans = data.failed_plans || [];
     state.localJob = data.local_job || null;
