@@ -7,6 +7,7 @@ const telemetry = (()=>{
   const summary=r=>{
     const x=r.comparison;
     if(!x)return r.metrics&&Object.keys(r.metrics).length?'已建立对照':'等待完整回执';
+    if (r.prediction_met != null) return r.prediction_met ? '达到事前预测' : '未达到事前预测';
     if(!x.safe)return '约束超限';
     if(!x.comparable)return '超过退步容差';
     if(x.cheaper)return '成本达标';
@@ -83,7 +84,15 @@ const telemetry = (()=>{
     if(t.outcome){
       box.append(el('h3',t.outcome.summary),el('p',t.outcome.reproduction,'muted'));
       if(c.reference!=null)box.append(el('small','公开参考 '+fmt(c.reference)+' · '+c.reference_source));
-    }else box.append(el('p',t.error||'仅展示已完成的轮次，等待冻结复验。','muted'));
+    }else if(!t.conclusion || t.error) box.append(el('p',t.error||'仅展示已完成的轮次，等待冻结复验。','muted'));
+    if(t.conclusion) box.append(el('p',t.conclusion,'verdict'));
+    if(c.design){
+      box.append(el('h3','假设与转向依据'));
+      for(const r of rows.filter(r=>r.phase==='trial')){
+        box.append(el('p',r.variant.key+' · '+r.variant.hypothesis),
+          el('small',r.note+' · 实测变化 '+signed(r.comparison.delta)+' · '+summary(r)));
+      }
+    }
     box.append(el('p',c.metric+' · '+(c.direction==='max'?'越高越好':'越低越好')+' · 允许退步 '+fmt(c.tolerance)+'（指标原单位）'));
     for(const split of new Set(rows.map(r=>r.split))){
       const group=rows.filter(r=>r.split===split);
@@ -105,6 +114,7 @@ const telemetry = (()=>{
     rows.forEach((r,i)=>{
       const block=el('details','','v4-step'),summaryText=(i+1)+' · '+r.variant.change+'　'+summary(r);
       block.append(el('summary',summaryText),el('p','假设 · '+r.variant.hypothesis),el('p','选择依据 · '+r.note));
+      if(r.variant.reject_if)block.append(el('p','反证条件 · '+r.variant.reject_if));
       if(r.comparison?.saving!=null)block.append(el('p','相对同分区基线的成本节省 '+fmt(r.comparison.saving*100)+'%'));
       if(r.elapsed!=null)block.append(el('small','整轮耗时 '+fmt(r.elapsed)+' 秒'));
       const stats=el('div','','board-stats');

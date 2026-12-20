@@ -18,6 +18,7 @@ import httpx
 
 from . import grounding, pipeline, local_worker, governance, holdout, probes, label_check
 from .leases import Lease
+from .design import EXAMPLE
 from .assistant import (
     RECOMMENDED_LIMITS_K,
     RetryConfirmation,
@@ -265,7 +266,7 @@ def router(engine, model_access):
         with engine.begin() as db:
             if local:
                 token, owner = local
-                governance.lock_record(db, item, revision)
+                charter = governance.lock_record(db, item, revision)
                 job = active_run(db, item, revision, token)
                 owner.guard(db)
                 if not job["trace_id"]:
@@ -274,7 +275,13 @@ def router(engine, model_access):
                 elif job["trace_id"] != key:
                     raise HTTPException(409, "回执与原作业不符")
             else:
-                study(db, item, revision)
+                charter = study(db, item, revision)
+            if c.get("design") or (local and charter.get("design")):
+                from .acceptance import compile_rules
+                contract = pipeline.Contract.model_validate(c)
+                if (c.get("design") != charter.get("design") or
+                        compile_rules(charter["rules"], contract) != contract.checks):
+                    raise HTTPException(409, "日志的实验设计或验收约束与已签发版本不符。")
             prev = read(db, item, revision, key)
             if prev:
                 if prev.get("origin", "模拟示例" if c.get("simulated") else "用户导入") != origin:
@@ -615,6 +622,8 @@ def router(engine, model_access):
         origin = "模拟示例" if parsed["contract"]["simulated"] else r.get("origin", "历史记录，来源未核实")
         if charter.get("human_override") and not parsed["contract"]["simulated"]:
             parsed["human_override"] = True
+            if parsed.get("conclusion"):
+                parsed["conclusion"] = "存在人工覆写，结果仅供参考。"
             if parsed["outcome"]:
                 parsed.update(
                     status="人工覆写",
@@ -757,18 +766,23 @@ def router(engine, model_access):
         raw_path = spec.adapter.strip()
         candidate_path = (
             (ROOT / raw_path).resolve()
-            if raw_path in ("validation/digits.py",)
+            if raw_path in ("validation/digits.py", EXAMPLE)
             else Path(raw_path).expanduser().resolve()
         )
         if not candidate_path.is_file() or candidate_path.suffix != ".py":
             raise HTTPException(422, "请提供本机已存在且经你审阅的 Python 适配器脚本（.py）。")
-        max_trials = spec.max_trials or pol["local_mac_max_trials"]
+        design = charter.get("design")
+        if not design and candidate_path == (ROOT / EXAMPLE).resolve():
+            raise HTTPException(409, "请先在任务书审查中生成并批准实验设计。")
+        if design and ((spec.max_trials or 0)>design["trials"] or (spec.minutes or 0)>design["minutes"]):
+            raise HTTPException(409, "超出已签发的实验设计预算。")
+        max_trials = spec.max_trials or (design or {}).get("trials") or pol["local_mac_max_trials"]
         if max_trials > pol["local_mac_max_trials"]:
             raise HTTPException(
                 422,
                 f"候选轮次上限 ({max_trials}) 超出本机轻量策略约束（≤ {pol['local_mac_max_trials']}）。",
             )
-        max_minutes = spec.minutes or pol["local_mac_max_minutes"]
+        max_minutes = spec.minutes or (design or {}).get("minutes") or pol["local_mac_max_minutes"]
         if max_minutes > pol["local_mac_max_minutes"]:
             raise HTTPException(
                 422,
@@ -776,6 +790,8 @@ def router(engine, model_access):
             )
         run_token = digest([item, spec.revision, spec.request_id or uuid.uuid4().hex])
         adapter_sha = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
+        if design and adapter_sha != design["adapter_sha256"]:
+            raise HTTPException(409, "脚本与已批准的实验设计不符，请重新审查。")
         request_hash = digest(
             [spec.model_dump(), adapter_sha, plan_hash, max_trials, max_minutes]
         )
@@ -929,6 +945,7 @@ def router(engine, model_access):
                             seconds=max(1, int(job_state["deadline"] - time.time())),
                             plan_hash=plan_hash,
                             rules=charter["rules"],
+                            design=design,
                             human_override=charter.get("human_override", False),
                         ),
                         publish,
@@ -946,7 +963,8 @@ def router(engine, model_access):
                         if prior and prior["status"] == "进行中":
                             end = pipeline.Event(
                                 run=prior["run"], seq=prior["seq"] + 1, at=time.time(),
-                                phase="error", kind="end", note="运行中断，未生成结论 · " + type(exc).__name__,
+                                phase="error", kind="end", timed_out=isinstance(exc, TimeoutError),
+                                note="运行中断，未生成结论 · " + type(exc).__name__,
                             )
                             publish(prior["text"] + end.model_dump_json(exclude_defaults=True) + "\n")
                     except Exception:
@@ -987,7 +1005,7 @@ def router(engine, model_access):
                 trace = read(db, item, revision, job["trace_id"])
                 if trace and trace.get("origin") == "本机运行":
                     receipt = pipeline.parse(trace["text"])
-                    if receipt["outcome"] and job.get("review", {}).get("state") == "approved":
+                    if receipt["status"] == "开发结束" or (receipt["outcome"] and job.get("review", {}).get("state") == "approved"):
                         job.update(status="completed", error="")
                     elif receipt["status"] == "进行中":
                         end = pipeline.Event(

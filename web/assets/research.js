@@ -733,14 +733,14 @@ const research = (() => {
         el('h3', trace.origin + ' · ' + trace.run.slice(0, 12)),
         el('p', (matchedTrace ? '已关联所选计划' : '独立运行，不能归因于所选计划') +
           ' · ' + studyEvidence.verification(trace), 'v4-warn'),
-        el('p', trace.status + ' · ' + (trace.outcome?.summary || trace.error || '尚未完成复验'), 'verdict'),
+        el('p', trace.status + ' · ' + (trace.conclusion || trace.outcome?.summary || trace.error || '尚未完成复验'), 'verdict'),
       );
       if (trace.outcome?.reproduction) secTrace.append(el('p', trace.outcome.reproduction, 'muted'));
       for (const r of trace.rounds) {
         secTrace.append(el('p', [
           telemetry.phase[r.phase], r.variant.change, r.split,
           trace.contract.metric + ' ' + telemetry.fmt(r.metrics[trace.contract.metric]),
-          telemetry.summary(r),
+          telemetry.summary(r), ...(trace.contract.design && r.phase === 'trial' ? [r.variant.hypothesis, r.note] : []),
         ].join(' · ')));
       }
       target.append(secTrace);

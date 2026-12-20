@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 from .policy import Strict
+from .design import Design
 from .acceptance import (
     Evidence,
     Manifest,
@@ -25,6 +26,7 @@ Key = Annotated[str, Field(pattern="^[a-zA-Z0-9_-]{1,64}$")]
 
 
 class Contract(Strict):
+    design: Design | None = None
     project: Key
     revision: int = Field(ge=1)
     metric: Label
@@ -46,6 +48,18 @@ class Contract(Strict):
 
     @model_validator(mode="after")
     def check(self):
+        if self.design:
+            plan = self.design
+            if (
+                self.metric != plan.space.metric
+                or self.direction != plan.space.direction
+                or self.adapter_sha256 != plan.adapter_sha256
+                or not self.manifest
+                or self.simulated
+                or self.max_trials > plan.trials
+                or self.cost
+            ):
+                raise ValueError("任务书设计与适配器的指标、分区、代码或预算不一致")
         if self.reference is not None and not self.reference_source.strip():
             raise ValueError("外部基线需要注明来源与评测口径")
         bounds = {}
@@ -110,11 +124,14 @@ class Event(Strict):
     metrics: dict[Label, float] = Field(default_factory=dict, max_length=32)
     split: str = Field(default="", max_length=128)
     note: str = Field(default="", max_length=1000)
+    timed_out: bool = False
     contract: Contract | None = None
     evidence: Evidence | None = None
 
     @model_validator(mode="after")
     def shape(self):
+        if self.timed_out and self.phase != "error":
+            raise ValueError("仅中断事件可标记超时")
         if self.kind != "result" and self.evidence is not None:
             raise ValueError("仅结果事件可携带样本或种子明细")
         if self.kind != "point" and (self.step or self.total):
@@ -186,7 +203,8 @@ def winner(c, results):
         if row.phase != "trial":
             continue
         diff = compare(base, row.metrics, c, results[0].evidence, row.evidence)
-        if diff["comparable"]:
+        qualifies = c.design.passes(diff) if c.design else diff["comparable"]
+        if qualifies:
             eligible.append((diff["cheaper"], diff["delta"], row))
     return max(eligible, key=lambda t: t[:2])[2].variant if eligible else None
 
@@ -226,6 +244,10 @@ def verdict(c, results):
         and diff["comparable"]
         and (diff["better"] or diff["cheaper"])
     )
+    if c.design and paired and ref_ok is not False:
+        accepted = c.design.passes(diff)
+        if not accepted and diff["safe"]:
+            state = "封存增益未达到事前预测，保留基线"
     if c.human_override:
         state = "人工覆写，结论仅供参考 · " + state
     return dict(
@@ -238,7 +260,11 @@ def verdict(c, results):
                 else (
                     "confirmed"
                     if accepted
-                    else "not_confirmed" if paired else "no_eligible_candidate"
+                    else "falsified"
+                    if paired and c.design
+                    else "not_confirmed"
+                    if paired
+                    else "no_eligible_candidate"
                 )
             )
         ),
@@ -251,6 +277,21 @@ def verdict(c, results):
             else ("复现达到约定门槛" if ref_ok else "复现未达标")
         ),
     )
+
+
+def development_stop(c, trials):
+    """Return a terminal reason only for exhausted, unverified development designs."""
+    if (
+        not c.design
+        or not trials
+        or any(c.design.passes(r["comparison"]) for r in trials)
+    ):
+        return None
+    if len(trials) == len(c.design.space.factors):
+        return "falsified"
+    if len(trials) >= c.max_trials:
+        return "trial_limit"
+    return None
 
 
 def inspect(events):
@@ -269,6 +310,8 @@ def inspect(events):
     splits = {}
     run = events[0].run
     outcome = None
+    trials = []
+    dev_stop = None
     for i, e in enumerate(events):
         if (
             e.run != run
@@ -280,6 +323,13 @@ def inspect(events):
         if e.kind == "end":
             if e.phase == "error":
                 state = "执行失败"
+            elif (
+                active is None
+                and results
+                and results[-1].phase == "trial"
+                and (dev_stop := development_stop(c, trials))
+            ):
+                state = "人工覆写" if c.human_override else "开发结束"
             elif (
                 e.phase == "finish"
                 and active is None
@@ -315,6 +365,15 @@ def inspect(events):
             if e.phase not in valid[prev]:
                 raise ValueError("必须先对照、再试验，最后冻结复验")
             key = e.variant.key
+            if c.design:
+                if e.phase == "baseline" and e.variant != c.design.variants()[0]:
+                    raise ValueError("基线与签发设计不一致")
+                if e.phase == "trial":
+                    expected, reason = c.design.choice(trials)
+                    if e.variant != expected or e.note != reason:
+                        raise ValueError("候选配置或反馈路径与签发设计不一致")
+                if e.phase == "verify_base" and winner(c, results) is None:
+                    raise ValueError("没有达到事前预测的候选，禁止接触封存分区")
             if e.phase.startswith("verify"):
                 if (
                     e.split == splits["dev"]
@@ -369,7 +428,9 @@ def inspect(events):
             ref = (
                 results[-1]
                 if e.phase == "verify_trial"
-                else results[0] if e.phase == "trial" else None
+                else results[0]
+                if e.phase == "trial"
+                else None
             )
             if e.phase == "verify_base":
                 development = results[0].evidence or Evidence()
@@ -393,11 +454,15 @@ def inspect(events):
                     else None
                 ),
             )
+            if c.design and e.phase in ("trial", "verify_trial"):
+                rounds[-1]["prediction_met"] = c.design.passes(rounds[-1]["comparison"])
+                if e.phase == "trial":
+                    trials.append(rounds[-1])
             results.append(e.model_copy(update={"variant": active.variant}))
             active = None
-    stop = None
+    stop = dev_stop
     if state == "执行失败":
-        stop = "insufficient_evidence"
+        stop = "time_limit" if events[-1].timed_out else "insufficient_evidence"
     elif outcome:
         stop = outcome["stop_reason"]
         if (
@@ -408,8 +473,24 @@ def inspect(events):
             outcome["stop_reason"] = stop
     if state == "人工覆写":
         stop = "human_override"
+    conclusion = ""
+    if c.design:
+        conclusion = {
+            "falsified": (
+                "封存反例否决了冻结候选。保留基线，不再用封存结果选型。"
+                if outcome
+                else "全部预登记候选均未在开发集达到预测。保留基线，封存集未开启。"
+            ),
+            "trial_limit": "轮次预算已用完，仍有未检验的假设。封存集未开启，需审批后才能增加预算。",
+            "confirmed": "独立分区达到事前预测和全部约束，停止选型。",
+            "baseline_gap": "原始基线未复现，先核对评测协议。",
+            "human_override": "存在人工覆写，结果仅供参考。",
+            "time_limit": "已达到作业时限，未完成的测量不能用于证伪。",
+            "insufficient_evidence": "运行中断，现有证据不能判定假设。",
+        }.get(stop, "")
     return dict(
         run=run,
+        conclusion=conclusion,
         stop_reason=stop,
         status=state,
         contract=c.model_dump(),
@@ -430,20 +511,25 @@ def parse(text):
         try:
             parsed.append(Event.model_validate_json(line))
         except Exception as exc:
-            raise ValueError(f"第 {idx} 行事件字段不符合协议（需包含 seq/run/phase/kind/at，首行含 contract）") from exc
+            raise ValueError(
+                f"第 {idx} 行事件字段不符合协议（需包含 seq/run/phase/kind/at，首行含 contract）"
+            ) from exc
     # Recognize the two templates shipped before simulated was recorded.
     # Only match the exact built-in baseline description and placeholder split.
     if parsed and parsed[0].contract and parsed[0].variant:
         first = parsed[0]
         base = first.variant
         template = (
-            first.split == "dev_split" and base.key == "baseline"
+            first.split == "dev_split"
+            and base.key == "baseline"
             and base.change == "原始基线配置"
-            and (base.hypothesis, base.config) in (
+            and (base.hypothesis, base.config)
+            in (
                 ("建立开发集统一基线", {"norm": False}),
                 ("建立同分区基线对照", {"scale": 1.0}),
             )
-            and first.contract.metric == "val_acc" and first.contract.cost == "latency_ms"
+            and first.contract.metric == "val_acc"
+            and first.contract.cost == "latency_ms"
         )
         if template and not first.contract.simulated:
             marked = first.contract.model_copy(update={"simulated": True})
@@ -451,7 +537,17 @@ def parse(text):
     return inspect(parsed)
 
 
-def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None, before_verify=None):
+def drive(
+    contract,
+    baseline,
+    candidates,
+    evaluate,
+    send,
+    *,
+    splits,
+    select=None,
+    before_verify=None,
+):
     """Experiment hosts provide trusted callables. No imports, paths or shell strings from a model."""
     if (
         not candidates
@@ -460,6 +556,10 @@ def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None
         raise ValueError("至少需要一个候选且名称不能重复")
     if len(splits) != 2 or not all(splits) or splits[0] == splits[1]:
         raise ValueError("需提供不同的开发与复验分区标识")
+    if contract.design:
+        base, variants = contract.design.variants()
+        if baseline != base or candidates != variants or select:
+            raise ValueError("禁止替换签发的对照、候选或选择策略")
     run = uuid.uuid4().hex
     events = []
     results = []
@@ -514,9 +614,13 @@ def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None
         ref = measure(baseline, "baseline", dev, "在开发分区建立统一对照")
         remaining = {v.key: v for v in candidates}
         missed = set()
+        trials = []
         for n in range(min(len(candidates), contract.max_trials)):
             changes = []
-            if select:
+            if contract.design:
+                chosen, reason = contract.design.choice(trials)
+                key = chosen.key
+            elif select:
                 feedback = inspect(events)
                 # Never give the selector a holdout inventory.
                 feedback["contract"].pop("manifest", None)
@@ -554,6 +658,11 @@ def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None
             diff = compare(
                 ref, observed, contract, results[0].evidence, results[-1].evidence
             )
+            if contract.design:
+                trials.append(dict(variant=frozen.model_dump(), comparison=diff))
+                if contract.design.passes(diff):
+                    break
+                continue
             missed = {x["metric"] for x in diff["violations"]}
             if diff["delta"] < -contract.tolerance:
                 missed.add(contract.metric)
@@ -564,6 +673,9 @@ def drive(contract, baseline, candidates, evaluate, send, *, splits, select=None
             ):
                 break
         inspect(events)
+        if development_stop(contract, trials):
+            emit("finish", "end")
+            return inspect(events)
         approved = winner(contract, results)
         if before_verify:
             before_verify(approved)
@@ -628,8 +740,8 @@ def report(trace, packet=None):
     out = [
         "# VisionLab · 模拟示例" if c.get("simulated") else "# VisionLab · 实验报告",
         "",
-        f'项目 {safe(c["project"])} · v{c["revision"]} · {trace["run"]}',
-        f'主指标 {safe(c["metric"])} · {c["direction"]} · 允许退步 {c["tolerance"]}',
+        f"项目 {safe(c['project'])} · v{c['revision']} · {trace['run']}",
+        f"主指标 {safe(c['metric'])} · {c['direction']} · 允许退步 {c['tolerance']}",
         "执行入口 SHA-256 · " + (c["adapter_sha256"] or "未记录"),
         "研究计划指纹 · " + (c["plan_hash"] or "无模型计划"),
         "运行环境指纹 · " + (c.get("environment_sha256") or "未记录"),
@@ -644,20 +756,43 @@ def report(trace, packet=None):
     for r in trace["rounds"]:
         if r.get("evidence", {}).get("accuracy_recomputed"):
             out.append(
-                f'{r["phase"]} · 已按 {r["evidence"]["samples"]} 条预测和标签复算准确率，数据来源仍须核实。'
+                f"{r['phase']} · 已按 {r['evidence']['samples']} 条预测和标签复算准确率，数据来源仍须核实。"
             )
         for g in (r.get("comparison") or {}).get("violations", []):
             out.append(
-                f'{r["phase"]} · {safe(g["metric"])} ({safe(g["seed"])}) 未达标 · {g["actual"]:.6g}'
+                f"{r['phase']} · {safe(g['metric'])} ({safe(g['seed'])}) 未达标 · {g['actual']:.6g}"
             )
     if c["reference"] is not None:
-        out.append(f'公开参考 {c["reference"]} · {safe(c["reference_source"])}')
+        out.append(f"公开参考 {c['reference']} · {safe(c['reference_source'])}")
     if c["cost"]:
-        out.append(f'成本指标 {safe(c["cost"])} · 节省目标 {c["min_saving"]:.2%}')
+        out.append(f"成本指标 {safe(c['cost'])} · 节省目标 {c['min_saving']:.2%}")
+    if c.get("design"):
+        plan = Design.model_validate(c["design"])
+        out.extend(
+            [
+                "## 事前设计",
+                safe(plan.space.data),
+                safe(plan.space.split),
+                f"开发上限 {c['max_trials']} 轮 · 总时限 {plan.minutes} 分钟",
+            ]
+        )
+        for v in plan.variants()[1]:
+            out.append(
+                f"- {v.key} · {safe(v.hypothesis)}。反证条件为{safe(v.reject_if)}"
+            )
+        if trace.get("conclusion") and not trace.get("human_override"):
+            out.append("停止依据 · " + safe(trace["conclusion"]))
     if trace["outcome"]:
         out.extend(["", trace["outcome"]["reproduction"], trace["outcome"]["summary"]])
     else:
-        out.append(trace["error"] or "尚未完成复验")
+        out.append(
+            trace["error"]
+            or (
+                "开发阶段结束，未开启封存集"
+                if trace["status"] == "开发结束"
+                else "尚未完成复验"
+            )
+        )
     if packet is not None:
         from .grounding import verify_packet
 
@@ -694,28 +829,30 @@ def report(trace, packet=None):
         out.append("### 引用位置与待核实项")
         for ref, doc in cited.items():
             out.append(
-                f'{safe(ref)} · {safe(doc["name"])} L{safe(doc["start"])}–{safe(doc["end"])}'
+                f"{safe(ref)} · {safe(doc['name'])} L{safe(doc['start'])}–{safe(doc['end'])}"
             )
         out.extend("待核实 · " + safe(gap) for gap in plan["gaps"])
     for i, r in enumerate(trace["rounds"], 1):
         out.extend(
             [
                 "",
-                f'## {i} · {safe(r["variant"]["change"])} · {safe(r["split"])}',
+                f"## {i} · {safe(r['variant']['change'])} · {safe(r['split'])}",
                 safe(r["variant"]["hypothesis"]),
                 safe(r["note"]),
                 "实际配置 · " + safe(r["variant"]["config"]),
                 "测量结果 · " + safe(r["metrics"]),
             ]
         )
+        if "prediction_met" in r:
+            out.append("达到事前预测" if r["prediction_met"] else "未达到事前预测")
         if r.get("comparison"):
             comparison = r["comparison"]
             out.append(
-                f'同分区按优化方向的变化 {comparison["delta"]:+.6g}，约束'
+                f"同分区按优化方向的变化 {comparison['delta']:+.6g}，约束"
                 + ("通过" if comparison["safe"] else "超限")
             )
             if comparison["saving"] is not None:
-                out.append(f'同分区成本节省 {comparison["saving"]:.2%}')
+                out.append(f"同分区成本节省 {comparison['saving']:.2%}")
     out.extend(
         [
             "",

@@ -127,3 +127,25 @@ macOS 使用 `keyring.backends.macOS.Keyring`，服务名为 `VisionLab · Model
 | `POST /run/{run}/reconcile` | JSON 含 revision、fingerprint、confirmed_stopped=true 和非空 reason。确认远端已结束后解除占用，允许 GCP 开关关闭时操作。不改写原审批或伪造成功回执。 |
 
 对话客户端应在响应丢失时复用原消息 id 和相同输入。本机作业也应复用原 request_id。网页在当前标签页保存未确认请求的摘要和随机编号。已结算的对话步骤只有在请求、输入和额度都匹配时才能复用。模型预留记录与计划结果写入使用同一研究库，监控接口不返回内部回复缓存。共享执行权每 5 秒续期，20 秒失效。未登记心跳的旧版「调用中」记录从开始时间起保留 180 秒等待期。升级时停止旧版服务，避免新旧执行器混用。
+
+<a id="design-048"></a>
+## v0.4.8 实验设计与决策回放
+
+以下接口以 `/api/research/items/{id}` 为前缀。使用工作台会话头。未绑定设计的旧任务和 JSONL 仍按原协议处理。
+
+- `GET /amendments` 返回按本版研究意图筛选的 questions。缺项用于引导澄清，不阻止开放课题立项。
+- `POST /amendments/design` 传 revision、gain（正数，主指标原单位）、trials（1～8）、minutes（1～60）。省略 source 使用仓库内的 Wine 示例，自定义时传 UTF-8 脚本文本。前端限制 200 KB。首次调用仅返回 fingerprint 和 diff。重复提交相同参数并附 fingerprint 与非空 reason 才产生待审提案。步骤变化、旧版及重复待审返回 409，声明和资源冲突返回 422。
+- 依次调用现有 budget-decision 和 decision。任务书的 design 由服务端生成，直接创建或通过普通修订写入设计会被拒绝。普通修订可提交 `{"design":null}` 申请解绑。修改问题、数据、环境、规则等会在差异中列出解除旧设计的变更。
+- `POST /studio/run-local` 保持原授权要求。示例传 `adapter="validation/wine.py"`，自定义传同一脚本的路径。轮数和分钟数可收紧，不能超出已签发上限和当前策略。预览、审批、执行和封存复验各自独立。
+
+### 声明式本机适配器
+
+参见 [validation/wine.py](../validation/wine.py)。在顶层用单一 `DESIGN = {...}` 字面量声明 data、split、baseline、metric、direction（max 或 min）、unit、config 和 factors。每个 factor 给出 parameter、替换值 value 和可检验的 mechanism。按声明顺序给 2～8 项分配 h1、h2 等编号。值须与原参数同类型且不同，重复配置会被拒绝。可选 guards 声明其他验收指标，supports_seeds 表示支持逐种子回执，device 当前只允许 cpu。
+
+`setup(project, revision)` 仍返回 Contract、基线 Variant、候选列表和两种分区名。签发模式使用设计生成的候选替代原列表，要求实际基线配置、主指标与方向匹配，清单完整，支持已批轮数。最小增益针对单个主指标，其他约束由原有 checks 处理。带独立 cost 目标的旧协议仍使用原入口。每个候选只相对原配置替换一个参数，不累积上一轮的改动。适配器仍负责真实实现和数据隔离。
+
+### 决策与停止
+
+开发结果先按指标方向归一化，越低越好时使用基线减候选。达到 gain 且不触发约束才可复验。否则优先选择 targets 命中未达标约束的候选，再按 responds_to 匹配 regression（退步或约束越界）或 shortfall（增益不足），同级按声明顺序。默认 general。选择依据仅使用开发阶段已完成的回执，解析日志时复核顺序和冻结配置。
+
+运行记录含 contract.design、轮次 prediction_met、整次 stop_reason 和 conclusion。confirmed 表示冻结候选达到预测，falsified 表示全体开发候选均被否决或冻结候选未通过复验。两者由阶段和结论区分。trial_limit 表示预算不足以检验剩余候选。time_limit、insufficient_evidence 分别标记作业超时与其他中断，baseline_gap 和 human_override 保留原含义。仅在开发阶段结束的记录没有复验 outcome。导入日志仍标为用户导入，设计和约束必须与项目版本一致。

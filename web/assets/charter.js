@@ -5,10 +5,11 @@ function charterReview(item) {
   const summary = el('summary', '正在核对任务书…');
   const message = el('p', '', 'error');
   const modes = {copilot: '辅助 · 仅建议', supervised: '半自动', autonomous: '预授权'};
-  const fields = {name:'名称', question:'问题', governance_mode:'治理模式', scope:'授权范围',
+  const fields = {design:'实验设计', name:'名称', question:'问题', governance_mode:'治理模式', scope:'授权范围',
     rules:'验收指标', budget:'运行预算', token_budget_k:'常规预算（k tokens）',
     criteria:'验收说明', repo:'代码', data:'数据', environment:'环境'};
   const show = (k, v) => {
+    if (k === 'design') return v ? designLines(v).join(' · ') : '未绑定';
     if (v === null || v === '') return k === 'token_budget_k' ? '未设上限' : '未填写';
     if (k === 'governance_mode') return modes[v];
     if (k !== 'rules') return String(v);
@@ -22,7 +23,7 @@ function charterReview(item) {
     const active = data.proposals.find(p => p.state === 'pending');
     const questions = Object.values(data.questions);
     summary.textContent = (modes[item.governance_mode] || modes.supervised) + ' · 任务书审查 · ' +
-      (active ? '待审批，已暂停新实验' : questions.length ? questions.length + ' 项待明确' : '已登记关键条件');
+      (active ? '待审批，已暂停新实验' : questions.length ? questions.length + ' 项待明确' : item.design ? '已签发单因素实验设计' : '已登记关键条件');
     panel.open = !!active || !!item.human_override;
     if (item.human_override) panel.append(el('p', '该版本含人工覆写，结果仅供参考，不可认定为通过独立复验。', 'v4-warn'));
     if (active) {
@@ -72,6 +73,11 @@ function charterReview(item) {
       for (const q of questions) list.append(el('li',q));
       panel.append(list);
     }
+    if (!active) {
+      panel.className = 'design-review';
+      if (item.design) panel.append(designSummary(item.design, '已签发的实验设计'));
+      panel.append(designEditor(item, path));
+    }
     if (data.audit.length) {
       const log = el('details','');
       log.append(el('summary','操作记录（' + data.audit.length + '）'));
@@ -85,4 +91,91 @@ function charterReview(item) {
     }
   }).catch(e => { summary.textContent = '任务书审查不可用'; message.textContent = e.message; panel.open = true; });
   return panel;
+}
+
+function designLines(plan) {
+  const s = plan.space, target = s.metric + (s.direction === 'max' ? ' 提高' : ' 降低') + '至少 ' + plan.gain + '（' + s.unit + '）';
+  const response = {regression:'退步或约束越界时优先', shortfall:'增益不足时优先', general:'按初始顺序'};
+  return [
+    s.data + ' · ' + s.split, '基线 · ' + s.baseline + ' · ' + JSON.stringify(s.config),
+    '本机 CPU · 最多 ' + plan.trials + ' 轮开发 · 含审批共 ' + plan.minutes + ' 分钟',
+    '预测与反证 · 同分区相对基线的 ' + target + '，未达到或违反任一约束即否决。',
+    ...s.factors.map((f,i) => 'h' + (i+1) + ' · ' + f.mechanism + ' · ' + f.parameter +
+      ' 从 ' + s.config[f.parameter] + ' 改为 ' + f.value + ' · ' + response[f.responds_to] +
+      (f.targets?.length ? ' · 优先处理 ' + f.targets.join('、') : '')),
+    '仅冻结首个达到预测的候选。开发阶段没有合格候选时，不开启封存集。',
+    '适配器 SHA-256 · ' + plan.adapter_sha256
+  ];
+}
+
+function designSummary(plan, title) {
+  const box = el('section', '', 'design-summary');
+  box.append(el('h3', title));
+  for (const line of designLines(plan)) box.append(el('p', line));
+  return box;
+}
+
+function designEditor(item, path) {
+  const box = el('details', '', 'design-review');
+  const source = el('select', ''), local = el('input', ''), fields = el('div', '', 'design-fields');
+  source.setAttribute('aria-label','设计来源');
+  source.append(new Option('选择与研究问题匹配的适配器', ''), new Option('本机示例 · Wine 化学数据分类', 'wine'),
+    new Option('自定义 · 含 DESIGN 声明的 Python 文件', 'file'));
+  local.type = 'file'; local.accept = '.py'; local.hidden = true;
+  local.setAttribute('aria-label','选择已审阅的设计适配器');
+  function numeric(name, value, max, step = '1') {
+    const field = el('input', ''), label = el('label', name);
+    field.type = 'number'; field.value = value; field.required = true;
+    field.step = step; field.min = step === 'any' ? '0' : '1';
+    if (max) field.max = String(max);
+    label.append(field); fields.append(label);
+    return field;
+  }
+  const gain = numeric('最小增益（指标原单位）', '', null, 'any');
+  const trials = numeric('开发轮数上限', '2', 8), minutes = numeric('总时限（分钟）', '2', 60);
+  const preview = el('div', ''), error = el('p', '', 'error'), note = el('small', '');
+  const reason = el('input','');
+  reason.placeholder = '说明设计依据与对照条件'; reason.maxLength = 500;
+  reason.setAttribute('aria-label', '实验设计依据');
+  let generation = 0;
+  const reset = () => { generation++; preview.replaceChildren(); error.textContent = ''; };
+  for (const input of [gain, trials, minutes, local]) input.oninput = reset;
+  source.onchange = () => {
+    reset(); local.hidden = source.value !== 'file';
+    gain.value = source.value === 'wine' ? '0.05' : '';
+    note.textContent = source.value === 'wine' ?
+      '仅用于 Wine 分类课题。示例目标为准确率提高 5 个百分点。' :
+      '请选择已脱敏的 UTF-8 脚本。工作台只静态读取声明和顶层依赖，不运行文件。';
+  };
+  const check = button('生成实验设计预览', async () => {
+    reset();
+    if (!source.value) { source.focus(); return; }
+    for (const field of [gain,trials,minutes]) {
+      if (!field.reportValidity()) return;
+    }
+    const ticket = generation;
+    check.disabled = true;
+    try {
+      const body = {revision:item.revision,gain:gain.valueAsNumber,trials:trials.valueAsNumber,minutes:minutes.valueAsNumber};
+      if (!local.hidden) {
+        const file = local.files[0];
+        if (!file || file.size > 200000) throw Error('请选择不超过 200 KB 的已审阅脚本。');
+        body.source = await file.text();
+      }
+      const draft = await researchAPI(path + '/design', body);
+      if (ticket !== generation) return;
+      const submit = button('提交设计与预算审批', async () => {
+        if (!reason.value.trim()) { reason.focus(); return; }
+        submit.disabled = true;
+        try {
+          await researchAPI(path + '/design', {...body, fingerprint:draft.fingerprint,reason:reason.value.trim()});
+          if (box.isConnected) research.open(item.id);
+        } catch (e) { error.textContent = e.message; submit.disabled = false; }
+      }, 'primary');
+      preview.append(designSummary(draft.diff.design.after, '待核对的单因素实验'),reason,submit);
+    } catch (e) { if (ticket === generation) error.textContent = e.message; }
+    finally { check.disabled = false; }
+  }, 'quiet');
+  box.append(el('summary', '从适配器生成单因素实验设计'), source, local, note, fields, check, preview, error);
+  return box;
 }

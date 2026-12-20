@@ -354,13 +354,21 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       macPane.append(el('p', '当前为默认硬约束状态：禁止在 Mac 上运行实验。打开上方开关即可授权本机运行轻量级验证或自定义适配器脚本。', 'v4-warn'));
     } else {
       const adapterSel = el('select', '');
-      adapterSel.append(
-        new Option('内置轻量验证案例：validation/digits.py（手写数字分类复现，约 2 秒）', 'validation/digits.py'),
-        new Option('自定义已审阅本地适配器路径（.py）', '__custom__'),
-      );
+      if (item.design) {
+        adapterSel.append(item.design.example
+          ? new Option('已签发 · Wine 化学数据分类', 'validation/wine.py')
+          : new Option('已签发 · 填写同一已审阅脚本的路径', '__custom__'));
+        macPane.append(el('p', '单因素对照 · ' + item.design.space.metric + ' · 最多 ' +
+          item.design.trials + ' 轮 · ' + item.design.minutes + ' 分钟 · 脚本 ' + item.design.adapter_sha256.slice(0,12)));
+      } else {
+        adapterSel.append(
+          new Option('内置轻量验证案例：validation/digits.py（手写数字分类复现，约 2 秒）', 'validation/digits.py'),
+          new Option('自定义已审阅本地适配器路径（.py）', '__custom__'),
+        );
+      }
       const customPath = el('input', '');
       customPath.placeholder = '填写本机已审阅的 adapter.py 绝对路径';
-      customPath.hidden = true;
+      customPath.hidden = adapterSel.value !== '__custom__';
       adapterSel.onchange = () => {
         customPath.hidden = adapterSel.value !== '__custom__';
         linkBox.hidden = customPath.hidden || !chosenPlan;
@@ -372,7 +380,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       const chosenPlan = state.plan;
       const [linkBox, linkPlan] = check('我已核对适配器对应计划 ' + (chosenPlan?.hash.slice(0, 12) || '') +
         '，记录指纹（不自动执行计划文本）');
-      linkBox.hidden = true;
+      linkBox.hidden = customPath.hidden || !chosenPlan;
       const [macAuthBox, macAuth] = check('我已审阅此脚本并授权本次执行。独立进程仍有本机文件访问权限，请只运行可信脚本。');
       const runStatus = el('p', '', 'muted');
       const runBtn = button('在 Mac 本地运行轻量实验', async () => {
@@ -425,7 +433,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       if (state.localJob?.probe) {
         macPane.append(el('p', '本机探针已拦截。请在上方「任务书审查」核对提案或操作记录，修正后重新授权。', 'v4-warn'));
       }
-      macPane.append(el('small', `CLI 命令（需显式加开关）：python -m scripts.run_study --adapter validation/digits.py --project ${item.id} --revision ${revision} --out results --allow-local-mac`));
+      if (!item.design) macPane.append(el('small', `CLI 命令（需显式加开关）：python -m scripts.run_study --adapter validation/digits.py --project ${item.id} --revision ${revision} --out results --allow-local-mac`));
     }
 
     // --- 2B: Google Colab GPU Runner (T4 / A100 / CPU) ---
@@ -572,6 +580,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     const label = () => el('p', t.origin + ' · ' + studyEvidence.verification(t) +
       (item.human_override || t.contract.human_override ? ' · 人工覆写，不能认定通过独立复验' : ''), 'v4-warn');
     charts.replaceChildren(label(), telemetry.live(t, layout.value));
+    if (t.conclusion) charts.append(el('p', t.conclusion, 'verdict'));
     const keys = telemetry.fields(t.rounds), key = metric.value;
     metric.replaceChildren(...keys.map(k => new Option(k, k)));
     metric.value = keys.includes(key) ? key : t.contract.metric;

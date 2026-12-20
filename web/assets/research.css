@@ -233,3 +233,15 @@ input::placeholder,textarea::placeholder {color:#94a3b8}
   .summary-metrics tr:has(td:nth-child(3)) th {grid-column:1/2;grid-row:1}
   #groups .pair {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 }
+
+.design-review {margin-top:12px;padding-top:12px;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.design-review > summary {font-weight:580;color:var(--ink-soft)}
+.design-review input {max-width:100%}
+.design-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;margin:12px 0}
+.design-fields label {display:grid;gap:6px;font-size:13px;color:var(--ink-soft)}
+.design-fields input,.design-review select {min-width:0;width:100%}
+.design-review select {margin:10px 0}
+.design-summary {margin:12px 0;padding:12px 14px;background:var(--wash);border-radius:10px}
+.design-summary p,.charter-meta dd {overflow-wrap:anywhere;font-size:13px;line-height:1.65}
+.design-summary p {margin:6px 0}
+.design-summary p:last-child {font-size:11px;color:var(--muted)}

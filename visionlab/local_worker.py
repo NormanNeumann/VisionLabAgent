@@ -65,9 +65,17 @@ def _child():
             packages,
         ]
     )
+    plan = None
+    if spec.get("design"):
+        from .design import Design
+        plan = Design.model_validate(spec["design"])
+        if contract.max_trials < plan.trials or baseline.config != plan.space.config:
+            raise ValueError("基线或可用轮数与签发设计不一致")
+        baseline, candidates = plan.variants()
     contract = pipeline.Contract.model_validate(
         {
             **contract.model_dump(),
+            "design": plan,
             "environment_sha256": environment,
             "checks": compile_rules(spec.get("rules", []), contract),
             "human_override": contract.human_override

@@ -42,3 +42,16 @@ for (const [action,n,version] of [['approve',0,2],['reject',1,1]]) {
     assert.ok(btn.disabled);
   });
 }
+
+test('design preview keeps the falsification threshold, trigger and scope explicit', () => {
+  const lines = vm.runInNewContext(source + '\ndesignLines', {})({
+    gain:0.05, trials:2, minutes:3, adapter_sha256:'a'.repeat(64),
+    space:{metric:'loss',direction:'min',unit:'分',baseline:'原始设置',data:'样本',split:'独立分区',
+      config:{depth:1},factors:[{parameter:'depth',value:2,mechanism:'<em>深度</em>',
+        responds_to:'regression',targets:['latency']}]}
+  });
+  assert.match(lines.join(' '),/降低至少 0.05/);
+  assert.match(lines.join(' '),/退步或约束越界时优先.*latency/);
+  assert.match(lines.join(' '),/2 轮开发.*3 分钟/);
+  assert.ok(lines.at(-1).endsWith('a'.repeat(64)));
+});

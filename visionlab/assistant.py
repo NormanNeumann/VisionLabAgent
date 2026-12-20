@@ -431,6 +431,7 @@ def context(db, item, question):
                         ),
                         "run": parsed["run"],
                         "status": parsed["status"],
+                        "停止依据": "人工覆写，仅供参考" if record.get("human_override") else parsed.get("conclusion",""),
                         "contract": {
                             "metric": parsed["contract"]["metric"],
                             "direction": parsed["contract"]["direction"],
@@ -450,6 +451,7 @@ def context(db, item, question):
                                 "split": r["split"],
                                 "metrics": r["metrics"],
                                 "comparison": r.get("comparison"),
+                                "达到事前预测": r.get("prediction_met"),
                             }
                             for r in parsed["rounds"][-8:]
                         ],

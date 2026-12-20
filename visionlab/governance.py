@@ -8,11 +8,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError
 from sqlalchemy import select
 
-from . import probes
+from . import probes, design
 from .policy import Strict
 from .store import digest
 from .research import (
     Study,
+    get_execution_policy,
     amendments,
     audit,
     find,
@@ -47,10 +48,14 @@ def budget_review(proposal):
     """Derive the gate even for amendments pending before this version."""
     diff = proposal["diff"]
     limit = diff.get("token_budget_k")
-    if "budget" not in diff and not (
-        limit
-        and limit["before"] is not None
-        and (limit["after"] is None or limit["after"] > limit["before"])
+    if (
+        not diff.get("design", {}).get("after")
+        and "budget" not in diff
+        and not (
+            limit
+            and limit["before"] is not None
+            and (limit["after"] is None or limit["after"] > limit["before"])
+        )
     ):
         return None
     fingerprint = digest(
@@ -147,16 +152,7 @@ def expire_training(db, item, revision):
 
 
 def review(row):
-    questions = {}
-    if not any(r["direction"] != "observe" for r in row.get("rules", [])):
-        questions["rules"] = "哪项指标决定能否替换基线？请给出方向、单位和阈值。"
-    if not row.get("data", "").strip():
-        questions["data"] = "训练、开发和封存样本如何按来源隔离？"
-    if not row.get("budget", "").strip():
-        questions["budget"] = "本次最多允许几轮、多少运行时间？"
-    if not row.get("environment", "").strip():
-        questions["environment"] = "在哪个环境运行并比较成本？"
-    return questions
+    return design.questions(row)
 
 
 def amended(row, changes):
@@ -178,6 +174,14 @@ def amended(row, changes):
     diff = {
         k: dict(before=before[k], after=new[k]) for k in changes if before[k] != new[k]
     }
+    if (
+        before["design"]
+        and "design" not in changes
+        and diff.keys() - {"name", "token_budget_k"}
+    ):
+        # Material revisions invalidate the old executable design, including probe edits.
+        new["design"] = None
+        diff["design"] = dict(before=before["design"], after=None)
     if not diff:
         raise HTTPException(422, "没有可提交的更改")
     return new, diff
@@ -289,8 +293,51 @@ def router(engine):
                 audit=sorted(events, key=lambda p: -p["at"]),
             )
 
+    @api.post("/design")
+    def draft_design(item: str, spec: design.Draft):
+        with engine.connect() as db:
+            row = find(db, item)
+            if row["kind"] != "study" or row["revision"] != spec.revision:
+                raise HTTPException(409, "请重新打开当前研究版本")
+        try:
+            plan = design.compile_design(spec, row, get_execution_policy(engine))
+        except ValidationError as exc:
+            raise HTTPException(
+                422, exc.errors(include_input=False)[0]["msg"]
+            ) from None
+        except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)[:300]) from None
+        changes = {"design": plan.model_dump()}
+        for key, value in (
+            ("data", plan.space.data + " · " + plan.space.split),
+            ("environment", "本机 CPU"),
+        ):
+            if not row.get(key, "").strip():
+                changes[key] = value
+        _, diff = amended(row, changes)
+        signature = digest([row, diff])
+        if not spec.fingerprint:
+            return dict(fingerprint=signature, diff=diff)
+        if spec.fingerprint != signature:
+            raise HTTPException(409, "设计或任务书已变化，请重新预览")
+        if not spec.reason.strip():
+            raise HTTPException(422, "请说明实验设计依据")
+        with engine.begin() as db:
+            current = editable(db, item, spec.revision)
+            if pending(db, item, spec.revision) or digest(current) != digest(row):
+                raise HTTPException(409, "任务书已变化或已有待审提案")
+            request = Proposal(
+                revision=spec.revision,
+                evidence_id=digest(row),
+                changes=changes,
+                reason=spec.reason.strip(),
+            )
+            return create_proposal(db, item, row, request, "charter", row)
+
     @api.post("", status_code=201)
     def propose(item: str, spec: Proposal):
+        if spec.changes.get("design") is not None:
+            raise HTTPException(422, "请从实验设计预览提交变更")
         with engine.begin() as db:
             row = editable(db, item, spec.revision)
             if pending(db, item, spec.revision):
@@ -371,7 +418,7 @@ def router(engine):
                     fingerprint=spec.fingerprint,
                     changes={
                         k: p["diff"][k]
-                        for k in ("budget", "token_budget_k")
+                        for k in ("budget", "token_budget_k", "design")
                         if k in p["diff"]
                     },
                 )

@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import BigInteger, Table, Column, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 
+from .design import Design
 from .datasets import MAX_BYTES
 from .policy import Strict
 from .store import ROOT, digest, meta as metadata, table
@@ -119,6 +120,7 @@ class Record(Strict):
 
 
 class Study(Record):
+    design: Design | None = None
     governance_mode: Literal["copilot", "supervised", "autonomous"] = "supervised"
     question: str = Field(min_length=1, max_length=4000)
     repo: str = Field(default="", max_length=4000)
@@ -358,6 +360,8 @@ def save(engine, spec):
     data = spec.model_dump(exclude={"csv"})
     data["kind"] = "study" if study else "experiment"
     if study:
+        if spec.design and not spec.revision:
+            raise HTTPException(422, "实验设计须提交修订并审批")
         if not spec.question.strip() or any(
             r.value is not None or r.base is not None for r in spec.rules
         ):
