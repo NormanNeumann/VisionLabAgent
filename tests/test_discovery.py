@@ -142,8 +142,13 @@ def test_real_rejection_pivot_freeze(tmp_path, monkeypatch):
     assert trace["stop_reason"] == "falsified" and not trace["outcome"]
     body = dict(body, revision=2, packet=packet(c, 2), trace=job["trace_id"])
     preview = c.post(URL, json=body).json()
-    evidence = json.loads(preview["prompt"])["counterexamples"]
+    prompt_payload = json.loads(preview["prompt"])
+    evidence = prompt_payload["counterexamples"]
     assert evidence["D1"]["violated"] and evidence["D2"]["delta"] < 0
+    prior_opts = prompt_payload["parameter_options"]["prior"]
+    assert 0.1 in prior_opts["forbidden_values"] and 0.7 in prior_opts["forbidden_values"]
+    assert 0.7 not in prior_opts["increase_candidates"]
+    assert 0.0 in prior_opts["decrease_candidates"]
     assert all(
         x not in preview["prompt"]
         for x in ("manifest", "held", "estimates", "def setup")
@@ -399,4 +404,37 @@ def test_concurrent_submission_has_one_charge(tmp_path, monkeypatch):
     assert sorted(r.status_code for r in responses) in ([200, 200], [200, 409])
     assert (
         len(sent) == 1 and len(c.get(STUDIO + "?revision=1").json()["hypothesis"]) == 1
+    )
+
+
+def test_parameter_options_excludes_baseline_history_and_bounds_large_grids():
+    cap = discovery.Capabilities(
+        data="合成信号",
+        split="按批次隔离",
+        baseline="默认滤波",
+        metric="rmse",
+        direction="min",
+        unit="单位",
+        config=dict(alpha=0.5, fine=5.0),
+        domains=dict(
+            alpha=dict(lower=0.0, upper=1.0, step=0.25, meaning="平滑系数"),
+            fine=dict(lower=0.0, upper=100.0, step=0.01, meaning="细粒度阈值"),
+        ),
+    )
+    opts = discovery.parameter_options(
+        cap,
+        counterexamples=dict(D1=dict(parameter="alpha", value=0.75)),
+        previous_rejections=[dict(parameter="alpha", value=0.25)],
+    )
+    assert opts["alpha"]["forbidden_values"] == [0.25, 0.5, 0.75]
+    assert opts["alpha"]["decrease_candidates"] == [0.0]
+    assert opts["alpha"]["increase_candidates"] == [1.0]
+    fine = opts["fine"]
+    assert len(fine["decrease_candidates"]) <= 10
+    assert len(fine["increase_candidates"]) <= 10
+    assert all(
+        cap.domains["fine"].contains(v) and v < 5.0 for v in fine["decrease_candidates"]
+    )
+    assert all(
+        cap.domains["fine"].contains(v) and v > 5.0 for v in fine["increase_candidates"]
     )

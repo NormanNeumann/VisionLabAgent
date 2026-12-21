@@ -27,9 +27,19 @@ def _child():
     source = path.read_bytes()
     if hashlib.sha256(source).hexdigest() != spec["sha"]:
         raise ValueError("adapter changed after approval")
-    module = {"__name__": "__visionlab_adapter__", "__file__": str(path)}
-    sys.path.append(str(path.parent))
-    exec(compile(source, str(path), "exec"), module)
+    from .design import Design
+
+    plan = Design.model_validate(spec["design"]) if spec.get("design") else None
+    if plan and plan.wasm_runtime:
+        from . import wasm
+
+        module = wasm.adapter(source, plan)
+    else:
+        if path.suffix != ".py":
+            raise ValueError("Python 执行器仅接受已审阅的 .py 文件")
+        module = {"__name__": "__visionlab_adapter__", "__file__": str(path)}
+        sys.path.append(str(path.parent))
+        exec(compile(source, str(path), "exec"), module)
     from pydantic import ValidationError
 
     try:
@@ -65,10 +75,7 @@ def _child():
             packages,
         ]
     )
-    plan = None
-    if spec.get("design"):
-        from .design import Design
-        plan = Design.model_validate(spec["design"])
+    if plan:
         if contract.max_trials < plan.trials or baseline.config != plan.space.config:
             raise ValueError("基线或可用轮数与签发设计不一致")
         baseline, candidates = plan.variants()

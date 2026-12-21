@@ -17,6 +17,8 @@
 .v4 pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;padding:12px;color:#1e293b;background:#f4f7fc;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:8px}
 .v4-step {font-size:13px;padding:12px 0;border-bottom:1px solid var(--rule)}
 .v4-step:last-of-type {border-bottom:0}
+.inline-link {display:inline-flex;align-items:center;gap:5px;margin-top:6px;font-size:12.5px}
+.inline-link .icon {width:14px;height:14px;opacity:.82}
 .v4-stage-card {border:1px solid var(--rule);background:#fff;border-radius:11px;padding:13px 15px;margin:10px 0}
 .v4-stage-card > b {display:inline-flex;align-items:center;gap:6px;font-size:13.5px;color:var(--ink)}
 .v4-stage-meta {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid #f1f5f9}
@@ -37,7 +39,10 @@
 .v4-warn {color:#92400e;background:var(--warn-bg);border:1px solid var(--warn-border);padding:10px 12px;border-radius:9px;font-size:12.5px;margin:10px 0}
 .v4-bar {display:grid;grid-template-columns:minmax(72px,1fr) minmax(60px,2fr) minmax(48px,auto) minmax(56px,auto);gap:10px;align-items:center;font-size:13px;padding:7px 0}
 .v4-bar>div {position:relative;height:9px;border-radius:4px;background:#e8eef8;overflow:hidden}
-.v4-bar i {display:block;position:absolute;height:100%;background:var(--accent);border-radius:4px}
+.v4-bar i {display:block;position:absolute;height:100%;background:var(--accent);border-radius:4px;transform-origin:left center;animation:vlBarGrow 420ms var(--ease-expo) both}
+.v4 > section:not([hidden]) {animation:vlPanelIn 220ms var(--ease-expo) both}
+.v4-stage-card {transition:border-color var(--dur-fast) var(--ease-expo),box-shadow var(--dur-fast) var(--ease-expo)}
+.v4-stage-card:hover {border-color:#c6d4f0;box-shadow:0 4px 12px rgba(37,84,244,.05)}
 .v4-bar.is-base i {background:#94a3b8}
 .v4-bar b,.v4-bar span:last-child {text-align:right}
 .v4-validation {padding:12px 0;color:#475569}
@@ -69,11 +74,11 @@
 .gov-bypass-banner {background:var(--wash);border:1px solid #c7d7fe;border-radius:11px;padding:12px 15px;font-size:13px;color:#1e3a8a}
 .gov-bypass-banner p {margin-top:5px;line-height:1.65;color:#1e40af}
 .gov-stepper {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;list-style:none;margin:0;padding:0}
-.gov-stepper li {padding:8px 10px;border-radius:9px;border:1px solid var(--rule);background:var(--surface-alt);font-size:12px;color:var(--muted);font-weight:540;text-align:center}
+.gov-stepper li {padding:8px 10px;border-radius:9px;border:1px solid var(--rule);background:var(--surface-alt);font-size:12px;color:var(--muted);font-weight:540;text-align:center;transition:background-color var(--dur-fast) var(--ease-expo),border-color var(--dur-fast) var(--ease-expo),color var(--dur-fast) ease}
 .gov-stepper li.active {border-color:var(--accent);background:var(--wash);color:var(--accent);font-weight:640}
 .gov-stepper li.done {border-color:var(--ok-border);background:var(--ok-bg);color:#065f46}
 .gov-controls {padding:10px 12px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--rule)}
-.gov-card {border:1px solid var(--rule);border-radius:12px;padding:15px 17px;background:#fff}
+.gov-card {border:1px solid var(--rule);border-radius:12px;padding:15px 17px;background:#fff;animation:vlCardIn 260ms var(--ease-expo) both}
 .gov-card h3 {margin:0;font-size:14.5px}
 .gov-card p {margin-top:8px;font-size:13.2px;line-height:1.68}
 .gov-card table {white-space:normal}

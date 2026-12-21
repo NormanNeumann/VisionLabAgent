@@ -108,15 +108,57 @@ def skill(spec, protocol):
     ]
     if spec.mode == "review":
         protocol = (
-            "审查模式，最多 5 项，除 quote 外每段最多 160 字。"
-            '只返回 {"findings":[{"field":"question|rules|data|budget|environment|repo|scope|criteria 中的一项",'
-            '"kind":"missing 或 conflict","source":"S1","quote":"连续原文 6～160 字",'
-            '"question":"需要用户决定的事项","impact":"决定对实验的影响"}]}。'
+            "你是独立复核人。逐句比对 question、criteria、rules、requirements、selected_fields 的要求与 excerpts/papers 的原话。"
+            "注意：local_review 从未检查 excerpts/papers 原文；即使 local_review.conflicts 为空或 local_review.questions 已涉及某字段，只要原文与要求相悖就必须报告 kind=\"conflict\"。"
+            "严禁将 local_review.questions 中的通用追问抄成 findings。"
+            "按冲突或缺失对象选 field：数据来源与切分隔离用 data，处理器架构/硬件/系统/网络/依赖用 environment，指标公式/分组聚合权重/单位/方向用 rules，资源成本用 budget，访问权限用 scope，代码版本用 repo，研究问题用 question，其余验收说明用 criteria。"
+            "若原文已满足要求且不缺必答前提，严禁吹毛求疵追问未提及的例外，直接返回 {\"findings\":[]}。"
+            "若存在事实冲突（conflict）或必答前提缺失（missing），返回最多 5 项（quote 须从对应 S 或 P 连续逐字复制 6～160 字）：\n"
+            '{"findings":[{"field":"data","kind":"conflict","source":"S1","quote":"原文连续片段","question":"需用户决定的具体事项","impact":"对实验结论或可执行性的具体影响"}]}'
         )
+    else:
+        # Illustrate the actual array cardinality without providing an answer.
+        key = "ideas" if spec.mode == "ideas" else "experiments"
+        skeleton = []
+        for n in (1, 2):
+            candidate = dict(
+                mechanism=f"原因{n}",
+                evidence=["S1"] + (["D1"] if spec.trace else []),
+                rationale="具体依据",
+                confound="固定条件",
+            )
+            if key == "ideas":
+                candidate.update(
+                    baseline="对照",
+                    intervention="单一改动",
+                    prediction="定量预期",
+                    reject_if="反证",
+                    requires="资源",
+                )
+            else:
+                candidate.update(
+                    parameter=f"参数{n}", value=0.0, gain=float(spec.gain)
+                )
+            skeleton.append(candidate)
+        import json
+
+        if key == "experiments":
+            protocol += (
+                "从 parameter_options 选择参数名，两项尽量覆盖不同参数（若仅有一个参数则取两个不同合法值）。"
+                "每项 value 必须按机制方向直接从 parameter_options[parameter] 的 decrease_candidates（需减小时）或 increase_candidates（需增大时）中选取合法浮点数，"
+                "严禁填写 forbidden_values（含 baseline_value 与任何已失败反例值）！gain 填不低于 minimum_gain 的浮点数。不要添加 targets 或其他可选字段。"
+            )
+        protocol += (
+            "\n资料可用时按以下双对象结构完整输出，不得只写一项。所有占位符（含 parameter 与 value）必须替换为真实有效内容。\n"
+            + json.dumps({key: skeleton}, ensure_ascii=False)
+        )
+        if spec.paper_ids:
+            protocol += "同时附上 paper_links 并补充每项的 P 引用。"
+        protocol += "\n首先判断是否缺少题目要求的实测证据。缺失时仅返回含有 pause 字符串的对象，写明需要收集的具体变量和定性恢复条件，不要编造任意样本量数字，严禁在缺证时编造假设。"
     system = "\n".join([core, *guidance, protocol])
     return system, dict(
         name="visionlab-research",
-        version="0.4.10",
+        version="0.4.11",
         stages=stages,
         sha256=digest(system),
     )

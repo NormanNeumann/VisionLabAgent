@@ -74,6 +74,7 @@ class Discovery(Strict):
 
 
 class Design(Strict):
+    wasm_runtime: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     discovery: Discovery | None = None
     space: Space
     adapter_sha256: str = Field(pattern="^[a-f0-9]{64}$")
@@ -191,6 +192,7 @@ class Design(Strict):
 
 
 class Draft(Strict):
+    backend: Literal["python", "wasm"] = "python"
     revision: int = Field(ge=1)
     source: str | None = Field(default=None, min_length=1, max_length=200000)
     gain: float = Field(gt=0)
@@ -201,6 +203,10 @@ class Draft(Strict):
 
 
 def compile_design(spec, row, policy):
+    if spec.backend == "wasm":
+        from . import wasm
+
+        return wasm.compile_design(spec, row, policy)
     raw = (ROOT / EXAMPLE).read_bytes() if spec.source is None else spec.source.encode()
     space = declaration(raw, "DESIGN", Space)
     check_space(space, raw, spec, row, policy)

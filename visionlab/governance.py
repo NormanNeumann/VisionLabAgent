@@ -115,7 +115,10 @@ def require_execution(db, item, revision, *, local=False):
         raise HTTPException(409, "请打开当前研究版本")
     if row.get("governance_mode") == "copilot":
         raise HTTPException(403, "辅助模式仅提供建议，不提交实验。")
-    if (row.get("requirements") or {}).get("isolation") == "sandbox":
+    isolated = bool((row.get("design") or {}).get("wasm_runtime"))
+    if isolated and not local:
+        raise HTTPException(409, "已签发的 WebAssembly 设计仅允许本机沙箱执行。")
+    if (row.get("requirements") or {}).get("isolation") == "sandbox" and not isolated:
         raise HTTPException(409, "当前执行器未提供所需强隔离，不能启动作业。")
     if row.get("requirements") and not local:
         raise HTTPException(409, "当前执行条件只适用于已签发的本机设计，其他执行器无法核验。")

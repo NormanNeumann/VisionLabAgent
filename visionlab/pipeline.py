@@ -778,6 +778,8 @@ def report(trace, packet=None):
                 f"开发上限 {c['max_trials']} 轮 · 总时限 {plan.minutes} 分钟",
             ]
         )
+        if plan.wasm_runtime:
+            out.append("WebAssembly 预测核 · 禁止导入 · 独立实例 · 宿主评分 · 运行指纹 " + plan.wasm_runtime)
         if plan.discovery:
             origin = plan.discovery
             out.append(f"假设来源 · {safe(origin.model)} · 资料 {origin.packet} · 开发反例 {origin.trace or '无'}")

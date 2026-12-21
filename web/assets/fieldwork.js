@@ -346,7 +346,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       const card = el('details', '', 'v4-step');
       card.append(el('summary', d.id + ' · ' + d.name + '　L' + d.start + '–' + d.end), el('pre', d.text));
       if (d.source === 'github') {
-        const link = el('a', '查看固定版本源码 ↗'); link.target = '_blank'; link.rel = 'noopener noreferrer';
+        const link = el('a', '查看固定版本源码', 'inline-link'); link.prepend(icon('link')); link.target = '_blank'; link.rel = 'noopener noreferrer';
         link.href = 'https://github.com/' + ctx.github + '/blob/' + ctx.commit + '/' + d.name.split('/').map(encodeURIComponent).join('/') + '#L' + d.start;
         card.append(link);
       }
@@ -583,7 +583,10 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
     } else {
       const adapterSel = el('select', '');
       if (item.design) {
-        adapterSel.append(item.design.example
+        adapterSel.append(item.design.wasm_runtime
+          ? (item.design.example ? new Option('沙箱 · Digits WebAssembly 预测核','validation/pixel.wat')
+             : new Option('沙箱 · 原 .wat 文件路径','__custom__'))
+          : item.design.example
           ? new Option('已签发 · Wine 化学数据分类', 'validation/wine.py')
           : item.design.discovery?.builtin
             ? new Option('已签发 · Digits 像素重建', 'validation/restoration.py')
@@ -597,7 +600,7 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
         );
       }
       const customPath = el('input', '');
-      customPath.placeholder = '填写本机已审阅的 adapter.py 绝对路径';
+      customPath.placeholder = item.design?.wasm_runtime ? '已批准 .wat 文件的绝对路径' : '填写本机已审阅的 adapter.py 绝对路径';
       customPath.hidden = adapterSel.value !== '__custom__';
       adapterSel.onchange = () => {
         customPath.hidden = adapterSel.value !== '__custom__';
@@ -611,7 +614,8 @@ function fieldwork(item, historyMessages = [], linkedExperiments = [], helpers =
       const [linkBox, linkPlan] = check('我已核对适配器对应计划 ' + (chosenPlan?.hash.slice(0, 12) || '') +
         '，记录指纹（不自动执行计划文本）');
       linkBox.hidden = customPath.hidden || !chosenPlan;
-      const [macAuthBox, macAuth] = check('我已审阅此脚本并授权本次执行。独立进程仍有本机文件访问权限，请只运行可信脚本。');
+      const [macAuthBox, macAuth] = check(item.design?.wasm_runtime ?
+        '我已核对并授权本次沙箱预测。模块不接收标签、路径或网络接口，宿主按审批分区评分。' : '我已审阅此脚本并授权本次执行。独立进程仍有本机文件访问权限，请只运行可信脚本。');
       const runStatus = el('p', '', 'muted');
       const runBtn = button('在 Mac 本地运行轻量实验', async () => {
         if (!macAuth.checked) return;

@@ -22,6 +22,10 @@
   --err-border:#fecaca;
   --pad:clamp(16px,1.5vw,24px);
   --gap:clamp(14px,1.3vw,20px);
+  --ease-expo:cubic-bezier(0.22,1,0.36,1);
+  --ease-spring:cubic-bezier(0.34,1.45,0.64,1);
+  --dur-fast:160ms;
+  --dur-med:260ms;
   font:14px/1.6 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
   color:var(--ink);
   background:var(--bg);
@@ -41,9 +45,9 @@ h2>.icon {color:#475569;width:18px;height:18px}
 .row,.heading {justify-content:space-between}
 .actions,.row,.heading,.title-row,.meta {flex-wrap:wrap}
 button,input,textarea,select,.link {font:inherit;color:inherit;border:1px solid #d5deec;background:var(--surface);border-radius:9px}
-button,.link {padding:7px 13px;cursor:pointer;text-decoration:none;justify-content:center;font-weight:530;font-size:13px;line-height:20px;transition:color .15s,background .15s,border-color .15s,box-shadow .15s}
+button,.link {padding:7px 13px;cursor:pointer;text-decoration:none;justify-content:center;font-weight:530;font-size:13px;line-height:20px;transition:color var(--dur-fast) var(--ease-expo),background var(--dur-fast) var(--ease-expo),border-color var(--dur-fast) var(--ease-expo),box-shadow var(--dur-fast) var(--ease-expo),transform 120ms ease}
 button:hover:not(:disabled),.link:hover {color:var(--accent);border-color:#9db5fd;background:#f5f8ff}
-button:active:not(:disabled) {transform:translateY(1px)}
+button:active:not(:disabled) {transform:scale(.98)}
 button:disabled {opacity:.48;cursor:not-allowed}
 button.primary {color:#fff;border-color:var(--accent);background:var(--accent);box-shadow:0 1px 3px #1d4ed826}
 button.primary:hover:not(:disabled) {color:#fff;background:var(--accent-hover);border-color:var(--accent-hover)}
@@ -81,10 +85,15 @@ a {color:var(--accent);text-underline-offset:3px}
 .policy-pill.locked {background:#f1f5f9;border-color:#e2e8f0;color:#475569}
 #connection {display:flex;align-items:center;gap:7px;font-size:12px;color:#475569;padding-right:12px;border-right:1px solid var(--rule);white-space:nowrap}
 #connection:before {content:'';width:7px;height:7px;border-radius:50%;background:#d97706}
-#connection.online:before {background:#10b981;box-shadow:0 0 0 3px #d1fae5}
+#connection.online:before {background:#10b981;box-shadow:0 0 0 3px #d1fae5;animation:vlPulseSoft 2.6s ease-in-out infinite}
 .utilities .icon {width:18px;height:18px}
 
 main {padding-bottom:48px}
+[data-panel]:not([hidden]) {animation:vlPanelIn var(--dur-med) var(--ease-expo) both}
+dialog[open] {animation:vlDialogPop 220ms var(--ease-expo) both}
+@keyframes vlPanelIn {from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes vlDialogPop {from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes vlPulseSoft {0%,100%{box-shadow:0 0 0 3px rgba(16,185,129,.22)}50%{box-shadow:0 0 0 5px rgba(16,185,129,.08)}}
 .heading {gap:16px;margin:22px 0 18px}
 .heading-text {flex:1;min-width:220px;overflow-wrap:anywhere}
 .heading p,.meta {color:var(--muted);margin-top:5px;font-size:13px}
@@ -170,6 +179,9 @@ thead th {font-weight:560;background:#f8fafd;color:#475569;font-size:12px}
 
 @media(max-width:860px){
   .policy-grid {grid-template-columns:1fr}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after {animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
 @media(max-width:760px){
   .top .wrap {flex-wrap:wrap;height:auto;gap:6px;padding:10px 0 0}

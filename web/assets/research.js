@@ -303,15 +303,27 @@ const research = (() => {
       card.append(meta, renderMarkdown(turn.reply));
 
       if (turn.calls?.length > 1) {
-        const trace = el('details', '', 'board-call');
-        trace.append(el('summary', '委派链路：' + turn.calls.map(c => stages[c.role] || c.role).join(' → ')));
+        const trace = el('details', '', 'delegation-tree');
+        const tSum = el('summary', '委派树（' + turn.calls.length + ' 跳）：' + turn.calls.map(c => stages[c.role] || c.role).join(' → '));
+        trace.append(tSum);
+        const branch = el('div', '', 'tree-branch');
         for (const c of turn.calls) {
-          if (c.assignment) {
-            const sub = el('div', '');
-            sub.append(el('strong', (stages[c.role] || c.role) + ' · ' + c.reason), renderMarkdown(c.outcome || c.assignment));
-            trace.append(sub);
-          }
+          const node = el('div', '', 'tree-node' + (c.status === '失败' ? ' is-err' : ''));
+          const nHead = el('div', '', 'tree-node-head');
+          const cTok = callTokens(c.usage);
+          nHead.append(
+            el('strong', stages[c.role] || c.role),
+            el('span', c.reason || (c.role === 'main' ? '主控汇总' : '专家分析'), 'pill pill-muted'),
+          );
+          const statParts = [];
+          if (c.duration != null) statParts.push((c.duration / 1000).toFixed(1) + 's');
+          if (cTok != null) statParts.push(cTok + ' tok');
+          if (statParts.length) nHead.append(el('small', statParts.join(' · ')));
+          node.append(nHead);
+          if (c.outcome || c.assignment) node.append(renderMarkdown(c.outcome || c.assignment));
+          branch.append(node);
         }
+        trace.append(branch);
         card.append(trace);
       }
       log.append(card);
@@ -456,6 +468,12 @@ const research = (() => {
       waiting = true; message.readOnly = true; stage.disabled = limits.disabled = share.disabled = limitIn.disabled = true;
       send.textContent = retryObj ? '二次确认重试中…' : '等待回复…';
       panel.refresh(); note.textContent = ''; retrySlot.replaceChildren();
+      const loader = typeof createThinkingLoader === 'function'
+        ? createThinkingLoader(retryObj
+            ? ['核对二次确认重试凭据与独立计账…', '重新向模型发送研究上下文…', '等待回复生成…']
+            : ['读取研究任务书与勾选证据…', '主 Agent 评估委派与 Token 额度…', '等待模型返回结构化分析…'])
+        : null;
+      if (loader) { log.append(loader.node); log.scrollTop = log.scrollHeight; }
       try {
         const turn = await identifiedRequest('/items/' + item.id + '/messages', payload, 'id');
         if (!panel.isConnected) return;
@@ -484,6 +502,7 @@ const research = (() => {
           }
         } catch { /* ignore */ }
       } finally {
+        if (loader) loader.stop();
         waiting = false; message.readOnly = false; stage.disabled = limits.disabled = share.disabled = limitIn.disabled = false;
         send.replaceChildren(icon('send'), '发送'); panel.refresh();
       }

@@ -2,9 +2,71 @@
 
 始记于 2026-12-09　｜　[早期设计 v0.2](design-v0.2.md) · [HTML 阅读版](design-v0.2.html) · [启动与复现](runbook.md)
 
-[最新进展 · v0.4.10](#p0410)　｜　[v0.4.9](#p049)　｜　[v0.4.8](#p048)　｜　[v0.4.7](#p047)　｜　[v0.4.6](#p046)　｜　[v0.4.5](#p045)　｜　[v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
+[最新进展 · v0.4.11](#p0411)　｜　[v0.4.10](#p0410)　｜　[v0.4.9](#p049)　｜　[v0.4.8](#p048)　｜　[前端交互与动效优化](#ui-motion-047)　｜　[v0.4.7](#p047)　｜　[v0.4.6](#p046)　｜　[v0.4.5](#p045)　｜　[v0.4.4 P0 合入](#p044)　｜　[v0.4.3 复核](#p043)　｜　[v0.4.2](#v042)　｜　[开发计划路线图](roadmap.md)　｜　[重构审查表单](product-refactor-audit.md)　｜　[v0.4.1](#v041)　｜　[v0.4 预览](#v04)　｜　[v0.3 记录](#v03)　｜　[首次体验报告](visionlab_ux_test_report.md)
 
 本页按日期记录各阶段的设计思路、采用的方法、实际更新和验证结果。后续开发沿用这一记录方式。[产品立项](https://normanneumann.github.io/projects/visionlab/)介绍背景和功能展望，当前实施与验收依据见[产品设计流大纲](product-plan.md)。
+
+<a id="p0411"></a>
+## v0.4.11 · 隔离预测核与真实模型盲评（2026-12-20，本机开发）
+
+基于已推送的 [v0.4.10](https://github.com/NormanNeumann/VisionLabAgent/commit/d6efb188447c9f4bf8232be494fc1ca65ddbbd90) 与[状态竞态修复](https://github.com/NormanNeumann/VisionLabAgent/commit/5e189197c229355e255d4a7c43f50f8dae047ba6)。[GitHub Actions](https://github.com/NormanNeumann/VisionLabAgent/actions/runs/50620585331) 只覆盖这两个提交。另见[路线图验收表](roadmap.md#p0411)、[接口](workbench-interfaces.md#sandbox-0411)与[复现命令](../README.md)。
+
+### B-16、B-23、B-26、B-28、B-36
+
+工作台可以预览、签发并运行 [Digits 数值预测核](../validation/pixel.wat)。固定 Wasmtime 版本，禁止全部导入。每个样本使用独立实例和指令预算，工作进程使用空临时目录、受限环境与超时。宿主为指定分区构造六个数值，使用未传给模块的目标像素计算误差。预览只检查编译与接口。运行中拒绝过期指纹、非有限值、越界和资源超限，禁止切换到 Python。
+
+| 真实 CPU 实验 | RMSE（灰度级，越低越好） | 决定 |
+|---|---:|---|
+| 开发基线 | 5.1784 | 固定数据、原始配置 |
+| h1 提高训练先验权重 | 5.4847 | 退步，转向 h2 |
+| h2 上下邻域权重 0.5 | 4.7370 | 达到最低改善量 0.2，冻结 |
+| 批准复验后，同一封存集基线与 h2 | 5.2483 → 4.6980 | 改善 0.5503，确认 |
+
+自定义常数预测核在基线与两轮中得分相同，未进入封存。该测试还覆盖了自定义设计在 Pydantic 冻结前设置基线说明的修复。宿主与预测核分离仍需信任宿主、运行时和数据。没有验证任意 Python 代码隔离、抗侧信道或独立外部标签来源。
+
+### B-01、B-03～B-06、B-08、B-09
+
+在 Apple Silicon 本机使用 [Qwen3-4B-Instruct-2507-4bit](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit/tree/50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b) 和 MLX-LM 0.32.2，温度 0，每份最多 1200 个输出 tokens。四轮换题，每轮 8 道合成题、两组各答一次，共 64 次真实离线推理。未发送用户资料，未调用付费接口、训练或创建云资源。
+
+每题的任务输入相同，系统提示不同。请求随机编号并打乱，推理脚本不读取分组和评分规则。先用统一协议校验器与预定规则评分，再按分组汇总。第三轮与第四轮核对 v0.4.10 的三套对照指令，并预先冻结请求、评分和关键校验代码的摘要。生成环境与评测环境分开，单机操作者仍可查看分组。没有外部盲审。
+
+| 轮次 | 对照与候选 | 通过协议校验 | 规则命中 | 可执行设计通过 |
+|---|---|---|---|---|
+| 1 探索 | 仅协议 / 初版 Skill | 5/8 与 4/8 | 1/8 与 0/8 | 0/2 与 0/2 |
+| 2 换题 | v0.4.10 / 候选 A | 4/8 与 4/8 | 0/8 与 0/8 | 0/2 与 0/2 |
+| 3 再换题 | v0.4.10 / v0.4.11（初版） | 4/8 与 6/8 | 0/8 与 4/8 | 0/2 与 0/2 |
+| 4 独立新题 | v0.4.10 / v0.4.11（结构化网格与冲突复核） | 4/8 与 **7/8** | 0/8 与 **7/8** | 0/2 与 **1/2** |
+
+首轮唯一命中是照抄暂停模板。保留原计数，后续拒绝空模板。第二轮暴露了通用追问干扰和单候选问题。第三轮旧版与新版分别用 5700/6802 个输入 tokens 和 950/958 个输出 tokens，正确处理聚合方式与采样间隔，但漏报作者跨组和 ARM/x86 冲突，开放题与暂停题出现主因夸大和无依据的 100 会话门槛，两道设计题分别未改变基线和复用失败的 `period=18`。
+
+针对第三轮暴露的结构性锚定，第四轮在冻结新题前完成了两项通用改进（见 `visionlab/discovery.py`、`visionlab/literature.py` 与 `skills/visionlab-research/`）：
+
+1. **实验参数预校验方向网格（`parameter_options`）**：服务端在 `experiment` 预览输入中从 `CAPABILITIES`、`counterexamples` 与 `previous_rejections` 确定性派生每个参数的 `baseline_value`、`forbidden_values`（基线及全部已否决取值）以及经 `Domain.contains` 校验的 `decrease_candidates` / `increase_candidates`（大网格每侧上限 10 个代表步长点），并将模板占位 `gain` 对齐当前 `minimum_gain`。
+2. **审查去锚定与证据忠实约束**：明确说明 `local_review` 未读取 `excerpts`/`papers` 原文，要求逐句排查数据跨区泄漏（`data`）、硬件环境不兼容（`environment`）与指标口径矛盾（`rules`），禁止抄写 `local_review.questions` 或在原文无主次比较时宣称“主因”、编造固定样本量门槛。
+
+随后构造与前三轮领域完全不重叠的 8 道新题（眼底患者复诊跨区、64 KB 微控制器与动态库冲突、晶圆缺陷宏/微平均召回、冷链 0.1°C 分辨率核对、水下管线后向散射与运动模糊、未回传车载电芯曲线暂停、温室滴灌双参数设计及 `interval=55.0` 退步转向），在核验 11 个模型文件 SHA-256 与第三轮完全一致后执行单次离线推理（见[第四轮盲评报告](../artifacts/VisionLab-v0.4.11-round4/report.md)与[匿名评阅页](../artifacts/VisionLab-v0.4.11-round4/review.md)，前三轮归档[保持原样](../artifacts/VisionLab-v0.4.11-blind/report.md)）：
+
+- 第四轮旧版与新版分别消耗 6206/8864 个输入 tokens 和 1209/1135 个输出 tokens（推理累计 23.401 秒与 27.005 秒）。
+- **4 道审查题 4/4 命中**：完整检出患者跨区泄漏、微控制器内存/动态库冲突与宏/微平均冲突，无冲突题仅用 6 个输出 tokens 返回空数组；人工复核注意到前 3 题的 `question` 字段直接复述了题干/判据陈述而非改写为疑问句。
+- **开放探索与缺证暂停 2/2 命中**：水下管线题给出两项竞争机制且不再夸大“主因”，但候选 1 提议“增加曝光时间抑制运动模糊”违背光学常识且超出既有图像集范畴；电池包缺数据题正确暂停并要求电芯电压、电流与温度记录，未编造样本数门槛，但附加了原文未提及的 `10Hz / 1s` 采样建议。
+- **可执行实验设计 1/2 命中**：首轮滴灌设计给出 `interval=15.0` 与 `pulse=0.4`（`gain=1.0`），彻底消除了基线复写；退步转向题也已彻底消除失败数值复写（避开失败的 `55.0` 与基线 `30.0`，改选反向 `interval=20.0` 与 `pulse=0.4` 并引用 `["S1","D1"]`），但候选 1 在 `mechanism` 字段原样保留了 `D1` 的旧机制标题（与 `rationale` 的反驳语义相反），被服务端 `compile_answer` 的重复机制校验正确拦截。
+
+仅验证了有限的结构与决定，不能推断科研判断质量或统计显著性。第三轮与第四轮均可各自使用冻结目录复算。
+
+### 验证记录
+
+从 `5e18919` 导出并仅叠加本轮代码，排除并行界面改动。首轮完整验证使用临时 SQLite 与独立 MySQL 测试库：
+
+- `.venv/bin/python -m pytest -q -rs --tb=short` 通过 329 项，无跳过。其中 `tests/test_wasm.py` 18 项，`tests/test_blind_eval.py` 7 项。
+- `node --test tests/*.test.cjs` 通过 29 项。全部 `web/assets/*.js` 通过 `node --check`。
+- `.venv/bin/python -m scripts.benchmark` 通过 5 项。`.venv/bin/python -m scripts.browser_check` 使用 Chromium 通过 16 个场景，含实际 Wasmtime 执行和冻结复验。浏览器中的在线模型与云服务使用模拟传输。
+- 变更的 Python 文件通过 Ruff E9、F 检查。研究 Skill 通过 `quick_validate.py`。独立快照复核了第三轮冻结评分与三轮响应摘要。
+
+第四轮参数约束与 Skill 升级后，在当前本机工作树补跑回归验证：
+
+- `.venv/bin/python -m pytest -q -rs --tb=short`：SQLite 下 325 项通过、5 项 MySQL 专用测试按约定跳过（新增 `test_parameter_options_excludes_baseline_history_and_bounds_large_grids` 及转向预览 `parameter_options` 断言，总用例增至 330 项）。
+- `node --test tests/*.test.cjs`：32 项全部通过（含并行前端瀑布图单测）；全部 `web/assets/*.js` 通过 `node --check`；`.venv/bin/python -m scripts.benchmark` 5 项全部通过。
+- 第四轮离线盲评归档 `artifacts/VisionLab-v0.4.11-round4/SHA256SUMS` 与前三轮 `artifacts/VisionLab-v0.4.11-blind/SHA256SUMS` 校验均全部通过。本子轮未修改执行器或前端页面，未重跑独立 MySQL 实例与临时 Playwright Chromium。
 
 <a id="p0410"></a>
 ## v0.4.10 · 共用任务书审查、论文摘录与跨轮反例（2026-12-20）
@@ -110,6 +172,29 @@ h1 退步，系统转向对量纲敏感性的检验，未执行 h2 距离加权�
 - 在该提交的干净归档中仅应用本轮修改，运行 `python -m pytest -q -rs` 通过 265 项，含 5 项临时 MySQL 8.4 独立库测试。新增 16 项 Python 测试，覆盖审批绕过、脚本与分区变化、反馈反例、负面结果、时限及导入校验。
 - 同一归档运行 `node --test tests/*.test.cjs` 通过 29 项，18 个脚本通过 `node --check`。`python -m scripts.benchmark` 通过 5 项。`python -m scripts.browser_check` 在临时 Playwright 与 Chromium 环境通过 12 条流程，含 Wine 设计预览、两步批准、刷新、本机运行、冻结与轮后分析。
 - 新版未运行远端 CI。模型和云端使用模拟传输。自定义适配器需人工审阅，静态声明不能保证真实文件访问或所有依赖均符合预期。
+
+<a id="ui-motion-047"></a>
+## v0.4.7+ · 前端动效体系与 AffectUI 风格 Agent 组件升级（2026-12-19）
+
+参考 `flohoeller/affectui`（AI Agent UI 组件模式）与轻量零依赖动效实践，在不引入构建工具链、严守现有 CSP（零 `innerHTML`、零内联脚本）并保持既有测试与选择器完全兼容的前提下，同步优化了 VisionLab 本机工作台与个人作品集（`../normanneumann.github.io`）的前端体验。
+
+### VisionLab 工作台改进
+
+1. **统一动效与审批收件箱质感**：在 [base.css](../web/assets/base.css)、[research.css](../web/assets/research.css)、[fieldwork.css](../web/assets/fieldwork.css) 引入克制的缓动变量（`--ease-expo`、`--ease-spring`），为页面切换、弹窗展开、列表项悬浮箭头、在线状态点及指标进度条补充微过渡，全局尊重 `prefers-reduced-motion`。为待审任务书修订与待核对计费卡补齐「审批收件箱（Decision Inbox）」琥珀左边框、呼吸状态点与结构化间距，不改动 `charter.js` 的 DOM 结构或按钮顺序。
+2. **Trace Waterfall 调用瀑布流与单行调用卡**：新增 [trace_waterfall.js](../web/assets/trace_waterfall.js)（`buildWaterfallSummary` + `createThinkingLoader`），在 [dashboard.js](../web/assets/dashboard.js)「活动与账本 → Agent 活动」顶部渲染按时间顺序排列的调用耗时/Token 瀑布流，自动高亮最慢调用（`最慢`）与待核对/异常条，点击任意行可直接展开并定位到对应单行折叠详情卡；详情卡增加状态指示点与一键「复制产出」。
+3. **Agent Delegation Tree 与 Thinking Loader**：在 [research.js](../web/assets/research.js) 将多跳模型委派渲染为带纵向连接线、节点圆点与耗时/Token 标记的委派树（`.delegation-tree`），在等待模型回复期间展示八射线旋转微图标 + 阶段轮播流光文字 + 实时秒表的思考胶囊。
+
+### 个人作品集同步优化（`../normanneumann.github.io`）
+
+- 首页（`index.html`、`portfolio-v2.css`、`portfolio.js`）：Hero VisionLab 闭环图加入实时呼吸状态点、流动信号虚线、节点悬停/聚焦联动状态栏与首屏数字滚动计数；Hero 选项卡升级为平滑滑动药丸指示器；核心项目筛选加入原生 FLIP 布局平滑重排；5 张项目卡片补齐专属纯 CSS SVG 悬浮微动效；顶栏吸顶毛玻璃与滚动阴影。
+- VisionLab 详情页（`projects/visionlab/report.css`）与三案例交互回放工作台（`projects/visionlab/studio/studio.css`）：补齐卡片错峰浮现、步骤切换淡入与条形图生长过渡，全局兼容 `prefers-reduced-motion`。
+- 全站链接图标统一为单色矢量 SVG：彻底移除原生彩色 emoji `🔗` 与 `↗`/`→` 混用；明显按钮、顶栏与项目/决策大卡片不加链接符号；正文行内链接、图注/页脚链接与表格感入口（如 `.doc-grid`、`#about .contact`、`.strip`/`.docs`）在文字最前方统一使用继承 `currentColor` 的单色矢量线性链接图标（作品集通过 CSS `.link-ref::before` `mask-image` 实现，VisionLab 通过 [studio.js](../web/assets/studio.js) 原生 `icon('link')` + [fieldwork.js](../web/assets/fieldwork.js) `.inline-link` 实现），完整保留数据变化箭头与上下分页方向箭头。
+
+### 本机验证
+
+- `node --test tests/*.test.cjs` 通过 **32 项**（含新增 [tests/trace_waterfall.test.cjs](../tests/trace_waterfall.test.cjs) 3 项）；19 个 VisionLab 前端脚本与作品集 JS 全部通过 `node --check`。
+- `.venv/bin/python -m pytest -q -rs` 通过 **255 项**（5 项需独立 MySQL 测试库跳过）；`.venv/bin/python -m scripts.benchmark` 通过 **5 项**。
+- 使用本机 Chrome + `playwright-core` 在隔离 SQLite 副本（端口 8767）和本地静态服务器（端口 8768）完成真实浏览器交互与截图验收：作品集首页/筛选/详情页/交互回放、VisionLab 待审任务书收件箱、多跳委派树、调用瀑布流（含点击定位与最慢标注）、思考加载器及示例库治理演示全部通过，全程 **0 控制台报错、0 页面异常、0 HTTP 4xx/5xx**。未触及云端资源或付费模型，未在独立 CI 复跑 `scripts/browser_check.py`（当前 `.venv` 未安装 Python `playwright`）。
 
 <a id="p047"></a>
 ## v0.4.7 · B-19 跨进程异常恢复与计费核对（2026-12-19）

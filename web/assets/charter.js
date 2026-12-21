@@ -144,7 +144,7 @@ function requirementEditor(item, path) {
   field('trials','执行轮数上限',2,8); field('minutes','执行时限（分钟）',2,60);
   field('device','所需设备','cpu',[['cpu','CPU'],['gpu','必须使用 GPU']]);
   field('partition','隔离依据','ids',[['ids','样本 ID'],['sources','原始来源'],['batches','批次']]);
-  field('isolation','执行环境','trusted',[['trusted','已审阅的可信脚本'],['sandbox','必须强隔离（尚不可用）']]);
+  field('isolation','执行环境','trusted',[['trusted','已审阅的可信脚本'],['sandbox','强隔离 · 仅 WebAssembly 像素重建']]);
   async function preview(clear) {
     reset();
     const current = ticket, conditions = {};
@@ -196,6 +196,8 @@ function designLines(plan) {
       (f.targets?.length ? ' · 优先处理 ' + f.targets.join('、') : '') +
       (plan.discovery ? predictionLine(plan.discovery.predictions[i], s) : '')),
     '仅冻结首个达到预测的候选。开发阶段没有合格候选时，不开启封存集。',
+    ...(plan.wasm_runtime ? ['WebAssembly 预测核 · 禁止导入 · 每条样本独立实例 · 宿主评分',
+      '运行环境指纹 · ' + plan.wasm_runtime] : []),
     '适配器 SHA-256 · ' + plan.adapter_sha256
   ];
 }
@@ -217,6 +219,8 @@ function designEditor(item, path) {
   const source = el('select', ''), local = el('input', ''), fields = el('div', '', 'design-fields');
   source.setAttribute('aria-label','设计来源');
   source.append(new Option('选择与研究问题匹配的适配器', ''), new Option('本机示例 · Wine 化学数据分类', 'wine'),
+    new Option('沙箱 · Digits 像素重建（WebAssembly）','wasm'),
+    new Option('沙箱 · 自定义 Digits 预测核（.wat）','wat'),
     new Option('自定义 · 含 DESIGN 声明的 Python 文件', 'file'));
   local.type = 'file'; local.accept = '.py'; local.hidden = true;
   local.setAttribute('aria-label','选择已审阅的设计适配器');
@@ -238,7 +242,15 @@ function designEditor(item, path) {
   const reset = () => { generation++; preview.replaceChildren(); error.textContent = ''; };
   for (const input of [gain, trials, minutes, local]) input.oninput = reset;
   source.onchange = () => {
-    reset(); local.hidden = source.value !== 'file';
+    reset(); local.hidden = !['file','wat'].includes(source.value);
+    const wasm=['wasm','wat'].includes(source.value);
+    local.accept=wasm?'.wat':'.py'; local.value='';
+    trials.max=wasm?'2':'8';
+    if (wasm) {
+      gain.value='0.2'; trials.value='2';
+      note.textContent='仅适用于 Digits 灰度像素重建。预览检查模块和入口，不运行预测。每次仅传两个邻域均值、训练均值与三个配置值。自定义 WAT 限 16 KiB。';
+      return;
+    }
     gain.value = source.value === 'wine' ? '0.05' : '';
     note.textContent = source.value === 'wine' ?
       '仅用于 Wine 分类课题。示例目标为准确率提高 5 个百分点。' :
@@ -254,8 +266,10 @@ function designEditor(item, path) {
     check.disabled = true;
     try {
       const body = {revision:item.revision,gain:gain.valueAsNumber,trials:trials.valueAsNumber,minutes:minutes.valueAsNumber};
+      if (['wasm','wat'].includes(source.value)) body.backend='wasm';
       if (!local.hidden) {
         const file = local.files[0];
+        if (body.backend==='wasm' && (!file || file.size>16384)) throw Error('请选择 16 KiB 以内的 .wat 文件。');
         if (!file || file.size > 200000) throw Error('请选择不超过 200 KB 的已审阅脚本。');
         body.source = await file.text();
       }

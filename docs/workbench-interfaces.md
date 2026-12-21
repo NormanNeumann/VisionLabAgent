@@ -177,7 +177,7 @@ design.discovery 记录证据包、可选开放假设和反例、模型以及逐
 - `GET /amendments` 保留 questions，增加 assessment。status 取 clarify、blocked 或 ready。conflicts 列出 field、code 和 detail。ready 只表示本次检查没有发现缺口，仍须签发及运行授权。
 - `POST /amendments/review` 传 revision 与 requirements，返回候选 diff、assessment 和当前快照 evidence_id。此接口不提交或执行。用原 `POST /amendments` 提交相同要求、当前快照和理由，沿用两步审批。requirements 为 null 时申请解除。存在冲突可登记实际需求，但不能绕过后续本机校验。
 - requirements 含 metric、direction（min/max）、unit、gain（正数）、trials（1～8）、minutes（1～60），另有 device（cpu/gpu）、partition（ids/sources/batches）、isolation（trusted/sandbox）。设备默认 cpu，分区依据默认 ids，隔离默认 trusted。执行条件属于任务书，改变条件会使已签发设计失效。其他执行器不支持这些条件时拒绝启动。
-- 设计预览、提案、签发和本机启动分别检查相应约束。基线评测前校验清单字段与历史重叠。清单只能核对所声明的样本，无法限制适配器读取文件。未绑定 requirements 的旧任务继续兼容原协议。
+- 设计预览、提案、签发和本机启动分别检查相应约束。基线评测前校验清单字段与历史重叠。清单只能核对所声明的样本，无法限制普通 Python 适配器读取文件。未绑定 requirements 的旧任务继续兼容原协议。
 
 ### 阅读与引用
 
@@ -188,3 +188,14 @@ design.discovery 记录证据包、可选开放假设和反例、模型以及逐
 - 系统指令由 [内置研究 Skill](../skills/visionlab-research/SKILL.md) 的固定阶段文件组成。响应包含名称、版本、阶段和摘要，预览指纹绑定指令与输入。旧预览失效后需重新授权。复用现有预留、去重和失联核对机制。
 - 实验建议可附 interaction（first、second、reason），序号从 1 起且必须对应两个不同参数。服务器从原始基线生成 base、A、B、AB 四组配置供审阅。相同开发分区下的交互效应为 AB − A − B + base，符号需结合指标方向解释。组合项不进入签发的候选。
 - 转向时仍需当前 D 反例。只沿已签发设计中的 trace 反向追溯同研究、同脚本且版本递减的本机开发失败记录。previous_rejections 仅含版本、机制和参数改动。缺失或超长的链停止并要求复核。重复机制按忽略大小写和空白的文本比较，语义等价仍需人工核对。
+
+<a id="sandbox-0411"></a>
+## v0.4.11 · WebAssembly 预测核与盲评
+
+工作台接口目录保持兼容。通用 `experiments.sandbox` 仍为预留能力。以下路径沿用 `/api/research/items/{id}` 前缀。
+
+- `POST /amendments/design` 的 `backend` 默认为 `python`。`wasm` 仅支持离线 Digits 像素重建。省略 `source` 选用 [pixel.wat](../validation/pixel.wat)，也可提交 UTF-8 WAT 文本。最多两轮。预览编译并检查签名，不实例化、不调用模块。提交时携带相同参数、fingerprint 和 reason。签发的 `design.wasm_runtime` 绑定引擎版本、宿主适配层、工作进程入口与分区代码，`adapter_sha256` 绑定原始文件字节。
+- `POST /studio/run-local` 沿用 revision、request_id、authorize_local 等字段。adapter 取 `validation/pixel.wat` 或同摘要的本机 .wat 路径。job.backend 取 `wasmtime` 或 `trusted-python`。签发后不能切换执行器。要求 `isolation=sandbox` 时须匹配 CPU、ids、rmse、min 和灰度级。按既有流程校验预算、执行权、历史分区冲突与冻结复验审批。缺少运行时、模块变化、越界、陷阱或超时均停止。
+- 模块唯一导出 `predict(f64, f64, f64, f64, f64, f64) -> f64`。输入依次为左右均值、上下均值、训练集中心像素均值、vertical、prior、offset。输出须为 0～16 的有限灰度值。禁止所有外部导入。每样本新建 Store 和实例，最多 20,000 fuel、一个 64 KiB 线性内存、零表。每批最多 512 行，工作进程限制为 CPU 软限 6 秒、硬限 7 秒、墙钟 10 秒。Linux 另设地址空间上限 512 MiB，未在本机验证。宿主控制样本和标签并复算 rmse、mae、bias。限制不涵盖原生运行时漏洞、侧信道或任意 Python 代码。
+- `scripts.blind_eval` 是独立离线评测工具。prepare 写入请求、随机分组与冻结摘要。grade 核验顺序与完整性，输出 `anonymous.json` 和 `scores.json`，截断或异常计为失败。reveal 重算分数、核对响应摘要和配对后写入 `result.json`。推理入口只需请求文件与本地权重。分组文件与评分代码由操作者保管，匿名评阅时不分发。摘要用于发现修改，不提供防篡改签名。
+- `POST /studio/hypotheses` 在可执行实验模式（`builtin` / `custom`）生成的预览 `prompt` 中新增确定性 `parameter_options` 字段，按参数分别列出 `meaning`、`baseline_value`、`forbidden_values`（基线值与同链已否决反例取值）及经步长网格校验的 `decrease_candidates`、`increase_candidates`（每侧至多 10 个合法浮点候选），服务端 `compile_answer` 仍独立校验参数域与历史反例。

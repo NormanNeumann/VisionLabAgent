@@ -65,7 +65,7 @@ function projectDashboard(item, history, opts = {}) {
     }
     for (const c of outstanding) {
       if (reviews.has(c.fingerprint)) continue;
-      const card = el('section', '', 'v4-step');
+      const card = el('section', '', 'v4-step reconcile-inbox-card');
       const amount = el('input', ''), reason = el('input', ''), consent = el('input', '');
       amount.type = 'number'; amount.min = '0'; amount.max = '1000000000000'; amount.required = true;
       amount.placeholder = '账单总 Token 数';
@@ -218,13 +218,58 @@ function projectDashboard(item, history, opts = {}) {
     const gpu = d.events.filter(e => e.minutes != null).at(-1);
     if (gpu) costs.append(el('p', '本次云端作业 ' + gpu.minutes + ' / ' + gpu.limit + ' 分钟 · 不含实例空闲时长'));
 
+    const callCards = new Map();
+    const wf = typeof buildWaterfallSummary === 'function' ? buildWaterfallSummary(calls) : null;
+    if (wf && wf.rows.length) {
+      const box = el('section', '', 'trace-waterfall');
+      const head = el('div', '', 'wf-head');
+      const sum = el('div', '', 'wf-summary');
+      sum.append(
+        el('span', `最近 ${wf.shown} / ${wf.count} 跳`),
+        el('span', wf.hasTiming ? `总耗时 ${(wf.totalDurationMs / 1000).toFixed(2)}s` : '按 Token 比例'),
+        el('span', `合计 ${fmtKTokens(wf.totalTokens)}`),
+      );
+      head.append(el('strong', '调用耗时与 Token 瀑布流'), sum);
+      const rowsWrap = el('div', '', 'wf-rows');
+      for (const r of wf.rows) {
+        const btn = el('button', '', 'wf-row');
+        btn.type = 'button';
+        const lbl = el('span', '', 'wf-label');
+        const dotCls = r.isError ? 'err' : r.isLive ? 'live' : 'ok';
+        lbl.append(el('i', '', 'status-dot ' + dotCls), el('span', stages[r.role] || r.role, 'wf-role-name'));
+        if (r.isSlowest) lbl.append(el('span', '最慢', 'wf-slow-tag'));
+        const track = el('span', '', 'wf-bar-track');
+        const barCls = ['wf-bar', r.isError ? 'is-err' : r.isLive ? 'is-live' : r.isRetry ? 'is-retry' : r.isSlowest ? 'is-slowest' : ''].filter(Boolean).join(' ');
+        const barEl = el('i', '', barCls);
+        barEl.style.left = r.offsetPct + '%';
+        barEl.style.width = r.widthPct + '%';
+        track.append(barEl);
+        const durTxt = r.durationMs > 0 ? (r.durationMs / 1000).toFixed(1) + 's' : '—';
+        const tokTxt = r.tokens > 0 ? r.tokens + ' tok' : '—';
+        btn.append(lbl, track, el('span', durTxt, 'wf-metric'), el('span', tokTxt, 'wf-metric'));
+        btn.onclick = () => {
+          const target = callCards.get(r.id);
+          if (target) {
+            target.open = true;
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        };
+        rowsWrap.append(btn);
+      }
+      box.append(head, rowsWrap);
+      acts.append(box);
+    }
+
     for (const c of calls) {
       const tok = callTokens(c.usage);
       const io = callInputOutput(c.usage);
       const log = el('details', '', 'board-call');
+      if (c.id) callCards.set(c.id, log);
       const sum = el('summary', '');
       const statusCls = c.status === '完成' ? 'pill-ok' : c.status === '失败' ? 'pill-err' : 'pill-warn';
+      const dotCls = c.status === '完成' ? 'ok' : c.status === '失败' ? 'err' : 'live';
       sum.append(
+        el('i', '', 'status-dot ' + dotCls),
         el('strong', stages[c.role] || c.role),
         el('span', c.status, 'pill ' + statusCls),
         el('span', c.model || '—', 'pill pill-muted'),
@@ -245,7 +290,17 @@ function projectDashboard(item, history, opts = {}) {
       }
       if (c.confirmed_reason) log.append(el('small', '已核实重试原因：' + c.confirmed_reason));
       if (c.assignment) log.append(el('p', '委派内容：' + c.assignment, 'question-text'));
-      if (c.outcome) log.append(el('p', '阶段产出：' + c.outcome.slice(0, 600), 'question-text'));
+      if (c.outcome) {
+        log.append(el('p', '阶段产出：' + c.outcome.slice(0, 600), 'question-text'));
+        const cpBtn = button('复制产出', async () => {
+          try {
+            await navigator.clipboard.writeText(c.outcome);
+            cpBtn.textContent = '已复制 ✓';
+            setTimeout(() => { cpBtn.textContent = '复制产出'; }, 1600);
+          } catch { /* ignore clipboard denial */ }
+        }, 'quiet call-copy-btn');
+        log.append(cpBtn);
+      }
       log.append(el('small', fmtDate(c.started) + ' · ' + (c.skill || '历史记录') + (c.id ? ' · ID ' + c.id.slice(0, 10) : '')));
       acts.append(log);
 

@@ -18,7 +18,7 @@ import httpx
 
 from . import grounding, pipeline, local_worker, governance, holdout, probes, label_check
 from .leases import Lease
-from . import discovery, literature, review as charter_review
+from . import discovery, literature, wasm, review as charter_review
 from .design import Design, EXAMPLE
 from .assistant import (
     RECOMMENDED_LIMITS_K,
@@ -981,13 +981,17 @@ def router(engine, model_access):
         raw_path = spec.adapter.strip()
         candidate_path = (
             (ROOT / raw_path).resolve()
-            if raw_path in ("validation/digits.py", EXAMPLE, discovery.EXAMPLE)
+            if raw_path in ("validation/digits.py", EXAMPLE, discovery.EXAMPLE, wasm.EXAMPLE)
             else Path(raw_path).expanduser().resolve()
         )
-        if not candidate_path.is_file() or candidate_path.suffix != ".py":
-            raise HTTPException(422, "请提供本机已存在且经你审阅的 Python 适配器脚本（.py）。")
         design = charter.get("design")
-        if charter.get("requirements"):
+        isolated = bool((design or {}).get("wasm_runtime"))
+        suffix = ".wat" if isolated else ".py"
+        if not candidate_path.is_file() or candidate_path.suffix != suffix:
+            raise HTTPException(422, "请提供与签发设计匹配的已审阅文件（" + suffix + "）。")
+        if isolated and candidate_path.stat().st_size > wasm.MAX_SOURCE:
+            raise HTTPException(422, "WebAssembly 文本超出 16 KiB 限制。")
+        if charter.get("requirements") or isolated:
             if not design:
                 raise HTTPException(409, "已明确执行条件，请先签发匹配的实验设计。")
             signed = Design.model_validate(design)
@@ -1024,6 +1028,7 @@ def router(engine, model_access):
             request_hash=request_hash,
             status="running",
             adapter=str(candidate_path.name),
+            backend="wasmtime" if isolated else "trusted-python",
             adapter_sha256=adapter_sha,
             started=time.time(),
             ended=None,

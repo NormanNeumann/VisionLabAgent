@@ -284,7 +284,7 @@ def check(page, url):
     expect(current).to_have_text("如何降低 Digits 遮挡像素的重建误差？")
     page.locator(".charter-card summary").filter(has_text="任务书审查").click()
     page.get_by_text("澄清目标与执行条件", exact=True).click()
-    page.get_by_label("主指标名称", exact=True).fill("rmse")
+    page.get_by_label("主指标名称", exact=True).fill("mae")
     page.get_by_label("主指标单位", exact=True).fill("灰度级")
     page.get_by_label("最低改善量", exact=True).fill("0.1")
     page.get_by_label("执行环境", exact=True).select_option("sandbox")
@@ -347,6 +347,36 @@ def check(page, url):
     print(
         "PASS: hypothesis preview, consent reset, mocked model, reload and budget gate"
     )
+    projects.click()
+    page.locator('[data-panel="projects"] [data-start]').click()
+    question.fill("能否用隔离预测核降低 Digits 像素误差？")
+    page.locator('#brief-form [name="name"]').fill("WebAssembly 重建")
+    page.locator("#save-brief").click()
+    expect(current).to_have_text("能否用隔离预测核降低 Digits 像素误差？")
+    page.locator(".charter-card summary").filter(has_text="任务书审查").click()
+    page.get_by_text("从适配器生成单因素实验设计", exact=True).click()
+    page.get_by_label("设计来源").select_option("wasm")
+    page.get_by_role("button", name="生成实验设计预览").click()
+    expect(page.get_by_text("运行环境指纹", exact=False).first).to_be_visible()
+    page.get_by_label("实验设计依据").fill("独立实例，只允许传入邻域特征和参数")
+    page.get_by_role("button", name="提交设计与预算审批").click()
+    page.get_by_label("预算审批理由").fill("允许两轮和两分钟")
+    page.get_by_role("button", name="批准预算，继续审阅").click()
+    expect(page.get_by_text("预算已批准", exact=False)).to_be_visible()
+    page.get_by_label("审批理由", exact=True).fill("核对预测核指纹")
+    page.get_by_role("button", name="批准并签发新版本").click()
+    expect(page.locator("#overview .title-row .pill-info")).to_have_text("v2")
+    page.reload()
+    page.get_by_text("实验执行与实时大屏", exact=True).click()
+    page.get_by_label("我已核对并授权本次沙箱预测").check()
+    page.get_by_role("button", name="在 Mac 本地运行轻量实验").click()
+    expect(page.get_by_text("冻结候选 h2", exact=False)).to_be_visible(timeout=30000)
+    page.get_by_label("复验审批理由").fill("冻结 h2，宿主对照真值")
+    page.get_by_role("button", name="批准本次复验").click()
+    expect(page.get_by_text("最近本地运行已完成", exact=False)).to_be_visible(
+        timeout=30000
+    )
+    print("PASS: Wasmtime preview, approval, isolated execution and frozen h2")
     assert not errors, errors
 
 

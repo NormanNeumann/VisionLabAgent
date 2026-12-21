@@ -160,12 +160,27 @@ def assess(row, *, space=None, spec=None, policy=None, context=None):
             if cost and not row.get("environment", "").strip():
                 questions["environment"] = "在哪种硬件和批量下比较开销？"
 
+    runtime = getattr(spec, "wasm_runtime", None)
+    isolated = runtime or getattr(spec, "backend", None) == "wasm"
+    if runtime:
+        from .wasm import runtime_id
+
+        if runtime != runtime_id():
+            block("isolation", "runtime_changed", "沙箱运行环境已变化，请重新审批。")
+    if isolated and req and req["partition"] != "ids":
+        block("partition", "manifest", "Digits 沙箱仅提供样本 ID。")
     if req:
-        if req["isolation"] == "sandbox":
+        if req["isolation"] == "sandbox" and (
+            req["metric"] != "rmse"
+            or req["unit"].strip() != "灰度级"
+            or req["direction"] != "min"
+            or req["partition"] != "ids"
+            or (spec is not None and not isolated)
+        ):
             block(
                 "isolation",
                 "sandbox_unavailable",
-                "当前本机执行器无法隔离不可信脚本，等待强隔离后端。",
+                "当前本机执行器无法隔离此设计。仅支持 Digits WebAssembly 预测核、rmse 降低、灰度级和样本 ID。",
             )
         if req["device"] != "cpu":
             block(
