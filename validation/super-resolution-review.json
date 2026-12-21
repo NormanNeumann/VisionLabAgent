@@ -1,0 +1,158 @@
+{
+  "repo": "pytorch/examples",
+  "commit": "acc295dc7b90714f1bf47f06004fc19a7fe235c4",
+  "directory": "super_resolution",
+  "question": "在 super resolution 超分辨率中，如何判断 PSNR 的变化来自模型结构还是评估口径？",
+  "criteria": "核对 dataset、training、test protocol、PSNR aggregation 与速度，固定 upscale_factor。",
+  "mode": "GitHub 连接器获取公开资料，VisionLab 检索，本轮助手推理。未调用工作台付费 API，未训练。",
+  "sources": [
+    {
+      "id": "S1",
+      "name": "super_resolution/main.py",
+      "start": 71,
+      "end": 84,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/main.py#L71-L84"
+    },
+    {
+      "id": "S2",
+      "name": "super_resolution/data.py",
+      "start": 57,
+      "end": 70,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/data.py#L57-L70"
+    },
+    {
+      "id": "S3",
+      "name": "super_resolution/README.md",
+      "start": 15,
+      "end": 28,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/README.md#L15-L28"
+    },
+    {
+      "id": "S4",
+      "name": "super_resolution/main.py",
+      "start": 15,
+      "end": 28,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/main.py#L15-L28"
+    },
+    {
+      "id": "S5",
+      "name": "super_resolution/main.py",
+      "start": 29,
+      "end": 42,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/main.py#L29-L42"
+    },
+    {
+      "id": "S6",
+      "name": "super_resolution/main.py",
+      "start": 57,
+      "end": 70,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/main.py#L57-L70"
+    },
+    {
+      "id": "S7",
+      "name": "super_resolution/README.md",
+      "start": 1,
+      "end": 14,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/README.md#L1-L14"
+    },
+    {
+      "id": "S8",
+      "name": "super_resolution/model.py",
+      "start": 15,
+      "end": 28,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/model.py#L15-L28"
+    },
+    {
+      "id": "S9",
+      "name": "super_resolution/README.md",
+      "start": 29,
+      "end": 38,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/README.md#L29-L38"
+    },
+    {
+      "id": "S10",
+      "name": "super_resolution/dataset.py",
+      "start": 15,
+      "end": 28,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/dataset.py#L15-L28"
+    },
+    {
+      "id": "S11",
+      "name": "super_resolution/data.py",
+      "start": 29,
+      "end": 42,
+      "url": "https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/super_resolution/data.py#L29-L42"
+    }
+  ],
+  "queries": {
+    "问题": [
+      "S1",
+      "S2"
+    ],
+    "复现": [
+      "S3",
+      "S4"
+    ],
+    "数据": [
+      "S5",
+      "S2"
+    ],
+    "评测": [
+      "S1",
+      "S6"
+    ],
+    "结构": [
+      "S7",
+      "S8"
+    ],
+    "运行参数": [
+      "S9",
+      "S4"
+    ],
+    "输入": [
+      "S10",
+      "S11"
+    ]
+  },
+  "plan": {
+    "reproduce": {
+      "action": "先锁定仓库提交和环境，按 README 训练示例固定放大 3 倍、训练批量 4、评估批量 100、30 轮及学习率 0.001。只在开发分区选择方案，最终复验与开发隔离。",
+      "evidence": [
+        "S3",
+        "S4",
+        "S9",
+        "S11"
+      ],
+      "expected": "同一权重、相同样本顺序、同一聚合规则下，指标可重复。",
+      "reject_if": "如果只采用命令行默认配置或裁剪尺寸不同，不能直接声称复现示例。"
+    },
+    "experiment": {
+      "action": "先缓存同一模型在开发集的逐图误差，用固定顺序分别按批量 1、10、100 聚合。再只改动训练损失，从均方误差改为平均绝对误差，保持网络、训练预算、划分与评估代码一致。",
+      "evidence": [
+        "S1",
+        "S4",
+        "S5",
+        "S6",
+        "S8",
+        "S9"
+      ],
+      "expected": "若改变分组就改变报告值，存在评估口径影响。仅在相同口径下检验损失函数改动。",
+      "reject_if": "若逐图误差没有改善，仅批均值改变，不能归因为模型改进。"
+    },
+    "verify": {
+      "action": "冻结候选，用保留样本分别报告原脚本的批均 PSNR、逐图平均 PSNR、全体像素 MSE 换算的 PSNR，以及同设备相同批量的推理时间。",
+      "evidence": [
+        "S1",
+        "S2",
+        "S5",
+        "S6"
+      ],
+      "expected": "分开报告复现一致性、模型变化和耗时，保留每张图的配对差值。",
+      "reject_if": "未固定批量、样本顺序或存在样本交集时暂停结论。"
+    },
+    "gaps": [
+      "当前片段没有可直接对照的官方 PSNR、权重校验值和软硬件版本，不能填造分数。",
+      "需要核对颜色通道、缩放插值和逐图文件顺序，并在训练集内预留开发子集。"
+    ]
+  }
+}

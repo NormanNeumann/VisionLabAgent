@@ -1,10 +1,11 @@
 """Atomic, version-bound dispatch of pure registered checks. No arbitrary code."""
 
 from sqlalchemy import select
-from .store import tasks, runs, digest
+from .store import tasks, runs, digest, datasets
+from .datasets import parse_csv, CLASSES
 from .policy import skill
 from .diagnosis import screen, explain
-from .metrics import compare, factorial
+from .metrics import compare, factorial, pair
 import subprocess, sys, json
 from .store import ROOT
 
@@ -25,7 +26,13 @@ def fixture(action):
     )
 
 
-def execute(engine, task, version, action, role="research", plan=None):
+class StaleTask(RuntimeError):
+    """The visible version or checkpoint no longer matches the stored task."""
+
+
+def execute(
+    engine, task, version, action, role="research", plan=None, expected_completed=None
+):
     """All operations are bounded local reads. Crash rolls back claim and result together."""
     with engine.begin() as db:
         if db.dialect.name == "sqlite":
@@ -33,6 +40,8 @@ def execute(engine, task, version, action, role="research", plan=None):
         else:
             db.execute(select(tasks.c.id).where(tasks.c.id == task).with_for_update())
         s = skill(db, task, role)
+        if expected_completed is not None and version != s["version"]:
+            raise StaleTask("任务版本已更新，请重新打开任务")
         if version != s["version"] or action not in s["allowed"]:
             raise PermissionError("stale version or forbidden tool")
         key = digest([task, version, s["spec_hash"], action, "tools-v1"])
@@ -48,6 +57,8 @@ def execute(engine, task, version, action, role="research", plan=None):
             .scalars()
             .all()
         )
+        if expected_completed is not None and expected_completed != len(prior):
+            raise StaleTask("任务进度已更新，请重新打开任务")
         done = {x["action"]: x for x in prior}
         required = {
             "pixels": "screen",
@@ -66,7 +77,25 @@ def execute(engine, task, version, action, role="research", plan=None):
         )
         if result.rowcount != 1:
             raise RuntimeError("budget exhausted")
-        if action == "screen":
+        imported = s["limits"]["mode"] == "paired"
+        source = None
+        if imported:
+            source = db.execute(
+                select(datasets.c.payload).where(
+                    datasets.c.id == digest([task, version])
+                )
+            ).scalar_one()["csv"]
+        if imported and action == "compare":
+            rows, seeds, checksum = parse_csv(source)
+            if checksum != s["limits"]["source_sha256"]:
+                raise ValueError("导入数据与已确认版本不一致")
+            out = dict(
+                metrics=pair(rows, seeds, "candidate", (*CLASSES, "miou")),
+                seeds=seeds,
+                evidence=checksum,
+                split="user CSV",
+            )
+        elif action == "screen":
             out = screen()
         elif action == "pixels":
             out = explain(done["screen"]["result"])
@@ -77,21 +106,31 @@ def execute(engine, task, version, action, role="research", plan=None):
         elif action == "verify":
             # A separate process reads source rows, bypassing the imported evaluation and cache.
             raw = subprocess.run(
-                [sys.executable, "-I", str(ROOT / "visionlab/verify.py")],
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "visionlab/verify.py"),
+                    *(["--stdin"] if imported else []),
+                ],
+                input=source,
                 timeout=15,
                 check=True,
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
             )
             out = json.loads(raw.stdout)
             base = done["compare"]["result"]["metrics"]
-            out["consistent"] = all(
+            out["consistent"] = (
+                not imported or out["evidence"] == s["limits"]["source_sha256"]
+            ) and all(
                 abs(out["delta"][k] - base[k]["delta"]) < 1e-10
                 and all(
                     abs(x - y) < 1e-10
                     for x, y in zip(out["paired"][k], base[k]["by_seed"], strict=True)
                 )
-                for k in ("building", "miou", "sky")
+                for k in (
+                    (*CLASSES, "miou") if imported else ("building", "miou", "sky")
+                )
             )
         else:
             out = fixture(action)

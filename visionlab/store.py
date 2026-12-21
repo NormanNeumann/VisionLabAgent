@@ -62,6 +62,7 @@ tasks = table(
     Column("version", Integer, nullable=False),
     Column("remaining", Integer, nullable=False),
 )
+datasets = table("paired_datasets")
 versions = table("spec_versions", Column("task", String(64), index=True))
 runs = table(
     "runs",
@@ -90,11 +91,22 @@ def digest(obj):
 
 
 def connect(url=None):
-    engine = create_engine(
-        url or os.environ.get("VL_DATABASE_URL", "sqlite:///visionlab.sqlite3"),
-        pool_pre_ping=True,
-    )
-    meta.create_all(engine)
+    if url is None and "VL_CLOUD_SQL_INSTANCE" in os.environ:
+        if os.environ.get("VL_DATABASE_URL"):
+            raise ValueError("请只配置 VL_CLOUD_SQL_INSTANCE 或 VL_DATABASE_URL 其中一项")
+        from .cloudsql import Config, cloud_engine
+
+        engine = cloud_engine(Config.load())
+    else:
+        engine = create_engine(
+            url or os.environ.get("VL_DATABASE_URL", "sqlite:///visionlab.sqlite3"),
+            pool_pre_ping=True,
+        )
+    try:
+        meta.create_all(engine)
+    except Exception:
+        engine.dispose()
+        raise
     return engine
 
 
@@ -149,9 +161,22 @@ def import_history(engine, folder=ROOT / "data"):
         # Explicit BEGIN avoids SQLite's legacy auto-commit of outer savepoints.
         if db.dialect.name == "sqlite":
             db.exec_driver_sql("BEGIN IMMEDIATE")
-        return sum(
-            add_once(db, samples, key, kind=k, payload=r) for key, k, r in entries
-        )
+        # One round trip instead of one SELECT per sample on every remote startup.
+        existing = {
+            row.id: (row.kind, row.payload)
+            for row in db.execute(select(samples).where(samples.c.id.in_([e[0] for e in entries])))
+        }
+        pending = []
+        for key, kind, payload in entries:
+            if key in existing:
+                if existing[key] != (kind, payload):
+                    raise ValueError(f"conflicting record: {key}")
+                continue
+            pending.append(dict(id=key, kind=kind, payload=payload))
+            existing[key] = (kind, payload)
+        if pending:
+            db.execute(samples.insert(), pending)
+        return len(pending)
 
 
 def import_monitor(engine, path, source):

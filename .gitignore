@@ -11,3 +11,6 @@ node_modules/
 dist/
 *.egg-info/
 routes.local.json
+
+cloudsql.instance.local
+gce.zone.local

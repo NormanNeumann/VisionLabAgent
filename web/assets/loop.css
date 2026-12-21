@@ -1,0 +1,30 @@
+.vl-loop {min-width:0;overflow-wrap:anywhere}
+.vl-loop .vl-bar {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.vl-loop .vl-bar:first-child {margin-top:0}
+.vl-loop .vl-bar h2 {margin:0;flex:1}
+.vl-loop .vl-tag {background:var(--wash);color:#274bb3;padding:3px 9px;border-radius:6px;letter-spacing:.03em}
+.vl-loop select,.vl-loop input:not([type=checkbox]) {width:100%;max-width:100%;min-width:0;padding:8px 10px;font:inherit;color:var(--ink);background:white;border:1px solid #d4dceb;border-radius:8px}
+.vl-loop .vl-bar select {flex:1 1 200px;width:0}
+.vl-loop .vl-grid,.vl-loop .vl-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:12px;margin:14px 0}
+.vl-loop .vl-grid label {display:grid;gap:5px;min-width:0;font-size:13px}
+.vl-loop .vl-metrics {grid-template-columns:repeat(auto-fit,minmax(94px,1fr));gap:10px}
+.vl-loop .vl-metrics strong {display:block;font-size:19px;letter-spacing:-.03em}
+.vl-loop .vl-info {background:#f2f6fc;padding:12px 15px;border-radius:10px;line-height:1.7}
+.vl-loop small,.vl-loop .muted,.vl-loop .vl-note {font-size:12px;color:#586984}
+.vl-loop .vl-check {display:flex;align-items:flex-start;gap:8px;margin:12px 0;line-height:1.6;font-size:13px}
+.vl-loop .vl-check input {margin:4px 0 0;flex:none}
+.vl-loop .vl-point {padding:12px 0 0;margin:11px 0 0;border-top:1px solid var(--rule);font-size:13px}
+.vl-loop .vl-point summary {cursor:pointer;font-weight:600;color:#233752}
+.vl-loop .vl-point summary strong {float:right;color:#2d54c3}
+.vl-loop .vl-point p {margin:6px 0;line-height:1.65}
+.vl-loop .vl-note {margin:4px 0 0}
+.vl-loop .vl-point small {display:block;margin:8px 0}
+.vl-loop .error {margin:6px 0}
+@media(max-width:540px){.vl-loop .vl-point summary strong {float:none;display:block}.vl-loop .vl-metrics {grid-template-columns:1fr 1fr}}
+.vl-replicas {margin:18px 0;padding:14px;background:#f4f8fc;border:1px solid #e4eaf3;border-radius:12px;overflow:auto}
+.vl-replicas h3 {margin-bottom:6px}
+.vl-replicas p {color:#195e53;font-weight:600}
+.vl-replicas table {width:100%;margin:10px 0;font-size:13px;border-collapse:collapse;white-space:nowrap}
+.vl-replicas td,.vl-replicas th {padding:6px 5px;text-align:right;border-bottom:1px solid #dce6f2;background:transparent}
+.vl-replicas tr>:first-child {text-align:left}
+.vl-replicas tr>:nth-child(4) {color:#166b5a}
